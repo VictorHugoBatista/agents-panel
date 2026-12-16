@@ -181,6 +181,32 @@ function unavailableOpenCodeLimits(error, now) {
   return { ok: false, error, fetchedAt: now, workspace: null, windows: [] };
 }
 
+// O endpoint de limites do OpenCode responde em ~180ms; cache curto evita
+// pagar isso a cada polling de 2s do navegador.
+const OPENCODE_USAGE_TTL_MS = 30_000;
+let openCodeUsageCache = { url: null, fetchedAt: 0, payload: null, error: null, failedAt: 0 };
+
+async function getOpenCodeUsage(serviceUrl, api, now) {
+  const cache = openCodeUsageCache;
+  if (cache.url === serviceUrl && cache.payload && now - cache.fetchedAt < OPENCODE_USAGE_TTL_MS) {
+    return { ok: true, payload: cache.payload, fetchedAt: cache.fetchedAt };
+  }
+  try {
+    const res = await api('/api/experimental/usage/limits');
+    openCodeUsageCache = { url: serviceUrl, fetchedAt: now, payload: res, error: null, failedAt: 0 };
+    return { ok: true, payload: res, fetchedAt: now };
+  } catch (err) {
+    if (cache.url === serviceUrl && cache.payload) {
+      return { ok: true, payload: cache.payload, fetchedAt: cache.fetchedAt, stale: true };
+    }
+    if (cache.url === serviceUrl && cache.error && now - cache.failedAt < 10_000) {
+      return { ok: false, error: cache.error };
+    }
+    openCodeUsageCache = { url: serviceUrl, fetchedAt: 0, payload: null, error: 'limites indisponiveis', failedAt: now };
+    return { ok: false, error: 'limites indisponiveis' };
+  }
+}
+
 async function collectOpenCode(now) {
   const source = { id: 'opencode', label: 'OpenCode', ok: false, error: null };
   let service;
@@ -201,23 +227,19 @@ async function collectOpenCode(now) {
 
   let listRes;
   let activeRes;
-  let usageRes;
   try {
-    [listRes, activeRes, usageRes] = await Promise.all([
-      api('/api/session'),
-      api('/api/session/active'),
-      api('/api/experimental/usage/limits').catch((err) => ({ __error: err })),
-    ]);
+    [listRes, activeRes] = await Promise.all([api('/api/session'), api('/api/session/active')]);
   } catch (err) {
     source.error = 'API local fora do ar';
     return { source, sessions: [], limits: unavailableOpenCodeLimits('API local fora do ar', now) };
   }
   source.ok = true;
 
+  const usage = await getOpenCodeUsage(service.url, api, now);
   const limits = unavailableOpenCodeLimits('limites indisponiveis', now);
-  if (usageRes && !usageRes.__error) {
+  if (usage.ok) {
     try {
-      const payload = usageRes?.data ?? usageRes;
+      const payload = usage.payload?.data ?? usage.payload;
       const go = payload?.go || {};
       const defs = [
         ['rolling', 'ROTATIVO'],
@@ -236,9 +258,12 @@ async function collectOpenCode(now) {
       limits.ok = limits.windows.length > 0;
       limits.error = limits.ok ? null : 'retorno sem janelas de uso';
       limits.workspace = payload?.workspace?.name || null;
+      limits.fetchedAt = usage.fetchedAt || now;
     } catch (err) {
       limits.error = 'resposta de limites invalida';
     }
+  } else {
+    limits.error = usage.error || 'limites indisponiveis';
   }
 
   const list = Array.isArray(listRes?.data) ? listRes.data : [];

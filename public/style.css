@@ -422,7 +422,7 @@ body[data-state="waiting"] .grid-floor {
 
 .hero {
   flex: 0 0 auto;
-  height: clamp(140px, 20vh, 260px);
+  height: clamp(168px, 23vh, 300px);
 }
 
 .hero-frame {
@@ -430,7 +430,7 @@ body[data-state="waiting"] .grid-floor {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 9px 18px 11px;
+  padding: 15px 18px 11px;
   border: 1px solid rgba(var(--accent-rgb), 0.22);
   background:
     linear-gradient(180deg, rgba(5, 12, 21, 0.72), rgba(3, 7, 12, 0.5)),
@@ -475,6 +475,7 @@ body[data-state="waiting"] .hero-frame {
   display: flex;
   align-items: center;
   gap: 12px;
+  margin-bottom: 12px;
   font-size: 0.6rem;
   letter-spacing: 0.08em;
   color: var(--muted);
@@ -629,7 +630,7 @@ body[data-state="quiet"] .banner {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-top: 8px;
+  padding: 12px 0 7px;
   border-top: 1px solid rgba(var(--accent-rgb), 0.22);
   z-index: 3;
 }
@@ -1511,8 +1512,8 @@ body.offline .conn i {
     padding: 10px 14px 6px;
   }
   .hero {
-    height: 22vh;
-    min-height: 130px;
+    height: 25vh;
+    min-height: 156px;
   }
   .limits-bar {
     flex-direction: column;
@@ -1547,7 +1548,7 @@ body.offline .conn i {
 
 @media (max-height: 700px) {
   .hero {
-    height: 19vh;
+    height: 22vh;
   }
   .stage {
     gap: 10px;

@@ -5,7 +5,7 @@ O nome na tela é uma homenagem a Neuromancer: a Hosaka e o console
 Ono-Sendai Cyberspace 7. O projeto em si se chama `agents-panel`.
 
 Mostra um letreiro gigante em letras bloco — `ROBOS TRABALHANDO` em ciano,
-`ROBOS PARADOS` em âmbar quando algum agente espera você e `ROBOS EM REPOUSO`
+`AGUARDANDO ACAO` em âmbar quando algum agente espera você e `ROBOS EM REPOUSO`
 em azul acinzentado quando não há agente ativo nem pendência — além de uma
 faixa de limites de uso e um cartão por agente com projeto, tarefa, ação
 atual, modelo e tempo decorrido.

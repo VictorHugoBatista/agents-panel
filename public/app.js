@@ -9,8 +9,10 @@
   const GLYPHS = {
     A: [' ████ ', '█    █', '██████', '█    █', '█    █'],
     B: ['█████ ', '█    █', '█████ ', '█    █', '█████ '],
+    C: [' ████ ', '█     ', '█     ', '█     ', ' ████ '],
     D: ['█████ ', '█    █', '█    █', '█    █', '█████ '],
     E: ['██████', '█     ', '█████ ', '█     ', '██████'],
+    G: [' ████ ', '█     ', '█  ███', '█    █', ' ████ '],
     H: ['█    █', '█    █', '██████', '█    █', '█    █'],
     I: ['██████', '  ██  ', '  ██  ', '  ██  ', '██████'],
     L: ['█     ', '█     ', '█     ', '█     ', '██████'],
@@ -43,7 +45,7 @@
 
   const BANNERS = {
     working: ['ROBOS TRABALHANDO'],
-    waiting: ['ROBOS PARADOS'],
+    waiting: ['AGUARDANDO ACAO'],
     quiet: ['ROBOS EM REPOUSO'],
   };
 
@@ -440,7 +442,7 @@
     applyBannerState(bannerState);
     document.title =
       bannerState === 'waiting'
-        ? '⚠ ROBOS PARADOS // HOSAKA'
+        ? '⚠ AGUARDANDO ACAO // HOSAKA'
         : bannerState === 'working'
         ? 'ROBOS TRABALHANDO // HOSAKA'
         : 'ROBOS EM REPOUSO // HOSAKA';
