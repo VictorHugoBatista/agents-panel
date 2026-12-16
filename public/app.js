@@ -1,0 +1,610 @@
+/* agents-panel — Hosaka // Ono-Sendai Cyberspace 7 — cliente do painel */
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------ */
+  /* Fonte bloco para o letreiro                                         */
+  /* ------------------------------------------------------------------ */
+
+  const GLYPHS = {
+    A: [' ████ ', '█    █', '██████', '█    █', '█    █'],
+    B: ['█████ ', '█    █', '█████ ', '█    █', '█████ '],
+    D: ['█████ ', '█    █', '█    █', '█    █', '█████ '],
+    E: ['██████', '█     ', '█████ ', '█     ', '██████'],
+    H: ['█    █', '█    █', '██████', '█    █', '█    █'],
+    I: ['██████', '  ██  ', '  ██  ', '  ██  ', '██████'],
+    L: ['█     ', '█     ', '█     ', '█     ', '██████'],
+    M: ['█    █', '██  ██', '█ ██ █', '█    █', '█    █'],
+    N: ['█    █', '██   █', '█ █  █', '█  █ █', '█    █'],
+    O: ['██████', '█    █', '█    █', '█    █', '██████'],
+    P: ['█████ ', '█    █', '█████ ', '█     ', '█     '],
+    Q: ['██████', '█    █', '█    █', '█  █ █', '█████ '],
+    R: ['█████ ', '█    █', '█████ ', '█  █  ', '█   █ '],
+    S: ['██████', '█     ', '█████ ', '     █', '██████'],
+    T: ['██████', '  ██  ', '  ██  ', '  ██  ', '  ██  '],
+    U: ['█    █', '█    █', '█    █', '█    █', '██████'],
+  };
+
+  const BLANK_GLYPH = ['      ', '      ', '      ', '      ', '      '];
+
+  function buildBannerText(lines) {
+    const rows = [];
+    lines.forEach((line, li) => {
+      if (li > 0) rows.push('');
+      const glyphs = [...line].map((ch) =>
+        ch === ' ' ? BLANK_GLYPH : GLYPHS[ch] || GLYPHS[ch.toUpperCase()] || GLYPHS.D
+      );
+      for (let r = 0; r < 5; r += 1) {
+        rows.push(glyphs.map((g) => g[r] || '      ').join(' ').replace(/\s+$/, ''));
+      }
+    });
+    return rows.join('\n');
+  }
+
+  const BANNERS = {
+    working: ['ROBOS TRABALHANDO'],
+    waiting: ['ROBOS PARADOS'],
+    quiet: ['ROBOS EM REPOUSO'],
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Referências do DOM                                                  */
+  /* ------------------------------------------------------------------ */
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    body: document.body,
+    banner: $('banner'),
+    bannerExtrude: $('banner-extrude'),
+    bannerStage: $('banner-stage'),
+    heroCode: $('hero-code'),
+    heroSub: $('hero-sub'),
+    heroSync: $('hero-sync'),
+    sources: $('sources'),
+    rosterCount: $('roster-count'),
+    cards: $('cards'),
+    empty: $('empty'),
+    clockTime: $('clock-time'),
+    clockDate: $('clock-date'),
+    conn: $('conn'),
+    offlineBar: $('offline-bar'),
+    footMode: $('foot-mode'),
+    fsBtn: $('fs-btn'),
+    themeBtn: $('theme-btn'),
+    limitOpencode: $('limit-opencode'),
+    limitClaude: $('limit-claude'),
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Estado local                                                        */
+  /* ------------------------------------------------------------------ */
+
+  let currentBannerKey = null;
+  let cardsSignature = '';
+  let limitsSignature = '';
+  let lastData = null;
+  let lastSuccessAt = 0;
+  let firstLoadDone = false;
+
+  const STALE_LIMIT_MS = 15 * 60 * 1000;
+
+  /* ------------------------------------------------------------------ */
+  /* Utilidades                                                          */
+  /* ------------------------------------------------------------------ */
+
+  function esc(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function formatElapsed(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}h ${pad2(m)}m ${pad2(s)}s`;
+    return `${pad2(m)}:${pad2(s)}`;
+  }
+
+  function formatAgo(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 5) return 'agora';
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m} min`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}min`;
+  }
+
+  function compactAgo(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}min`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h`;
+    return `${Math.floor(h / 24)}d`;
+  }
+
+  function formatTokens(n) {
+    if (!n) return '';
+    if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace('.', ',')}M tok`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1).replace('.', ',')}k tok`;
+    return `${n} tok`;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Relógio / timers                                                    */
+  /* ------------------------------------------------------------------ */
+
+  const WEEKDAYS = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+  const MONTHS = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
+
+  function updateClocks() {
+    const now = new Date();
+    el.clockTime.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+    el.clockDate.textContent = `${WEEKDAYS[now.getDay()]} · ${pad2(now.getDate())} ${MONTHS[now.getMonth()]} ${now.getFullYear()}`;
+
+    if (lastSuccessAt) {
+      const age = Math.max(0, Math.floor((Date.now() - lastSuccessAt) / 1000));
+      el.heroSync.textContent = `SYNC ${age}s`;
+    }
+
+    const timers = el.cards.querySelectorAll('.timer[data-start]');
+    const nowMs = Date.now();
+    timers.forEach((node) => {
+      const start = Number(node.dataset.start) || nowMs;
+      const completed = Number(node.dataset.completed) || 0;
+      const state = node.dataset.state;
+      if (state === 'done' && completed) {
+        node.textContent = `há ${formatAgo(nowMs - completed)}`;
+      } else {
+        node.textContent = `T+${formatElapsed(nowMs - start)}`;
+      }
+    });
+
+    const ages = document.querySelectorAll('.limit-age[data-read]');
+    ages.forEach((node) => {
+      const read = Number(node.dataset.read) || 0;
+      if (!read) return;
+      const age = Math.max(0, nowMs - read);
+      node.textContent = `lido há ${formatAgo(age)}`;
+      const stale = age > STALE_LIMIT_MS;
+      node.classList.toggle('stale', stale);
+      const group = node.closest('.limits-group');
+      if (group) group.classList.toggle('stale', stale);
+    });
+
+    const winAges = document.querySelectorAll('.limit-win-age[data-read]');
+    winAges.forEach((node) => {
+      const read = Number(node.dataset.read) || 0;
+      if (!read) return;
+      const age = Math.max(0, nowMs - read);
+      node.textContent = `há ${compactAgo(age)} ·`;
+      const stale = age > STALE_LIMIT_MS;
+      node.classList.toggle('fresh', !stale);
+      const win = node.closest('.limit');
+      if (win) win.classList.toggle('stale', stale);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Letreiro                                                            */
+  /* ------------------------------------------------------------------ */
+
+  function fitBanner() {
+    if (!currentBannerKey) return;
+    const rect = el.bannerStage.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    el.banner.style.fontSize = '100px';
+    el.bannerExtrude.style.fontSize = '100px';
+    const w = el.banner.offsetWidth || 1;
+    const h = el.banner.offsetHeight || 1;
+    const scale = Math.min((rect.width - 10) / w, (rect.height - 6) / h);
+    const size = Math.max(8, 100 * scale);
+    el.banner.style.fontSize = `${size.toFixed(2)}px`;
+    el.bannerExtrude.style.fontSize = `${size.toFixed(2)}px`;
+  }
+
+  function applyBannerState(stateKey) {
+    if (stateKey === currentBannerKey) return;
+    currentBannerKey = stateKey;
+    const text = buildBannerText(BANNERS[stateKey] || BANNERS.quiet);
+    el.banner.textContent = text;
+    el.bannerExtrude.textContent = text;
+    el.body.dataset.state = stateKey;
+    requestAnimationFrame(fitBanner);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Renderização dos dados                                              */
+  /* ------------------------------------------------------------------ */
+
+  const STATE_LABEL = {
+    working: 'TRABALHANDO',
+    waiting: 'AGUARDANDO VOCÊ',
+    done: 'CONCLUÍDO',
+  };
+
+  function cardPrefix(s) {
+    if (s.state === 'waiting') return '!';
+    if (s.state === 'done') return s.actionKind === 'error' ? '✕' : '✓';
+    return '▸';
+  }
+
+  function cardHtml(s) {
+    const stateLabel = STATE_LABEL[s.state] || 'ATIVO';
+    const chips = [];
+    if (s.model) {
+      chips.push(`<span class="chip model" title="${esc(s.model)}">${esc(s.model)}</span>`);
+    }
+    if (s.tokens) {
+      chips.push(`<span class="chip tokens">${esc(formatTokens(s.tokens))}</span>`);
+    }
+    if (s.subagents) {
+      chips.push(
+        `<span class="chip subagents">+${s.subagents} subagente${s.subagents > 1 ? 's' : ''}</span>`
+      );
+    }
+    chips.push(
+      `<span class="chip timer" data-start="${Number(s.startedAt) || 0}" data-completed="${
+        Number(s.completedAt) || ''
+      }" data-state="${esc(s.state)}">--</span>`
+    );
+
+    const project = s.project || '—';
+    const dir = s.directory || '';
+    return `
+      <article class="card ${esc(s.state)}" data-id="${esc(s.id)}">
+        <div class="card-top">
+          <span class="src-badge ${esc(s.source)}">${esc(s.sourceLabel || s.source)}</span>
+          <span class="state-chip"><i></i>${stateLabel}</span>
+        </div>
+        <h2 class="card-title" title="${esc(s.title)}">${esc(s.title)}</h2>
+        <div class="card-dir" title="${esc(dir)}"><b>${esc(project)}</b> // ${esc(dir)}</div>
+        <div class="card-action">
+          <span class="prompt">${cardPrefix(s)}</span>
+          <span class="action-text">${esc(s.action || '…')}</span>
+        </div>
+        <div class="card-meta">${chips.join('')}</div>
+      </article>`;
+  }
+
+  function renderCards(data) {
+    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    const sig = JSON.stringify(
+      sessions.map((s) => [
+        s.id,
+        s.state,
+        s.title,
+        s.action,
+        s.actionKind,
+        s.model,
+        s.subagents,
+        s.startedAt,
+        s.completedAt,
+        s.project,
+        s.directory,
+        s.sourceLabel,
+        s.tokens,
+      ])
+    );
+    if (sig === cardsSignature) return;
+    cardsSignature = sig;
+
+    if (!sessions.length) {
+      el.cards.innerHTML = '';
+      el.cards.hidden = true;
+      el.empty.hidden = false;
+      return;
+    }
+    el.empty.hidden = true;
+    el.cards.hidden = false;
+    el.cards.innerHTML = sessions.map(cardHtml).join('');
+    updateClocks();
+  }
+
+  function renderSources(sources) {
+    const list = Array.isArray(sources) ? sources : [];
+    el.sources.innerHTML = list
+      .map(
+        (src) =>
+          `<span class="pill ${src.ok ? '' : 'offline'}" title="${esc(
+            src.ok ? 'fonte conectada' : src.error || 'indisponível'
+          )}"><i></i>${esc(String(src.label || src.id).toUpperCase())}</span>`
+      )
+      .join('');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Limites de uso                                                      */
+  /* ------------------------------------------------------------------ */
+
+  function limitLevel(w) {
+    const pct = Number(w.percent) || 0;
+    if (w.limited || pct >= 100) return 'critical';
+    if (pct >= 90) return 'danger';
+    if (pct >= 70) return 'warn';
+    return 'ok';
+  }
+
+  function formatReset(ms) {
+    if (!ms) return 'sem reset';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return 'sem reset';
+    const now = new Date();
+    const time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) return `reset ${time}`;
+    return `reset ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} ${time}`;
+  }
+
+  function limitWindowHtml(w, source) {
+    const raw = Number(w.percent) || 0;
+    const width = Math.max(0, Math.min(100, raw));
+    const pctLabel = w.limited ? 'LIMITE ATINGIDO' : `${Math.round(raw)}%`;
+    const level = limitLevel(w);
+    const readAge =
+      source === 'claude' && w.updatedAt
+        ? `<span class="limit-win-age fresh" data-read="${Number(w.updatedAt) || 0}"></span> `
+        : '';
+    return `
+      <div class="limit lvl-${level}" title="${esc(w.label)}: ${esc(pctLabel)}${w.updatedAt ? ` · leitura ${esc(new Date(Number(w.updatedAt)).toLocaleString('pt-BR'))}` : ''}">
+        <div class="limit-row">
+          <span class="limit-name">${esc(w.label)}</span>
+          <span class="limit-pct">${esc(pctLabel)}</span>
+        </div>
+        <div class="limit-track"><span class="limit-fill" style="width:${width}%"></span></div>
+        <div class="limit-reset">${readAge}<span class="limit-reset-txt">${esc(formatReset(w.resetsAt))}</span></div>
+      </div>`;
+  }
+
+  function limitGroupInner(source, data) {
+    const sourceLabel = source === 'opencode' ? 'OPENCODE' : 'CLAUDE CODE';
+    const ok = Boolean(data && data.ok);
+    let right = '';
+    if (source === 'opencode') {
+      if (ok) {
+        const ws = data.workspace ? ` · ${data.workspace}` : '';
+        right = `<span class="limit-fresh" title="percentuais retornados pela API local do OpenCode">tempo real${esc(ws)}</span>`;
+      } else {
+        right = `<span class="limit-age stale">indisponível</span>`;
+      }
+    } else if (ok && data.updatedAt) {
+      right = `<span class="limit-age" data-read="${Number(data.updatedAt) || 0}">lido há --</span>`;
+    } else {
+      right = `<span class="limit-age stale">sem leitura</span>`;
+    }
+
+    let body;
+    if (ok && Array.isArray(data.windows) && data.windows.length) {
+      body = `<div class="limit-windows">${data.windows.map((w) => limitWindowHtml(w, source)).join('')}</div>`;
+    } else {
+      const msg = esc(data?.error || 'sem dados locais');
+      const hint =
+        source === 'claude'
+          ? 'rode uma sessão Claude para atualizar'
+          : 'verifique o serviço do OpenCode';
+      body = `<div class="limit-empty"><span class="warn">${msg}</span> — ${hint}</div>`;
+    }
+
+    return `
+      <div class="limits-group-head">
+        <span class="limit-source ${source}">${sourceLabel}</span>
+        ${right}
+      </div>
+      ${body}`;
+  }
+
+  function renderLimits(limits) {
+    const safe = limits && typeof limits === 'object' ? limits : {};
+    const opencode = safe.opencode || { ok: false, error: 'sem dados' };
+    const claude = safe.claude || { ok: false, error: 'sem leitura local do Claude' };
+    const sig = JSON.stringify([opencode, claude]);
+    if (sig === limitsSignature) return;
+    limitsSignature = sig;
+
+    const apply = (node, source, data) => {
+      if (!node) return;
+      const stale =
+        source === 'claude' &&
+        data &&
+        data.ok &&
+        data.updatedAt &&
+        Date.now() - Number(data.updatedAt) > STALE_LIMIT_MS;
+      node.classList.toggle('stale', Boolean(stale));
+      node.innerHTML = limitGroupInner(source, data);
+    };
+    apply(el.limitOpencode, 'opencode', opencode);
+    apply(el.limitClaude, 'claude', claude);
+    updateClocks();
+  }
+
+  function renderState(data) {
+    lastData = data;
+    const counts = data.counts || { working: 0, waiting: 0, done: 0 };
+    const bannerState = data.bannerState || 'quiet';
+
+    applyBannerState(bannerState);
+    document.title =
+      bannerState === 'waiting'
+        ? '⚠ ROBOS PARADOS // HOSAKA'
+        : bannerState === 'working'
+        ? 'ROBOS TRABALHANDO // HOSAKA'
+        : 'ROBOS EM REPOUSO // HOSAKA';
+
+    renderSources(data.sources);
+    renderLimits(data.limits);
+    renderCards(data);
+    el.rosterCount.textContent = pad2((data.sessions || []).length);
+
+    const w = counts.working || 0;
+    const wt = counts.waiting || 0;
+    const d = counts.done || 0;
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+    let sub;
+    if (bannerState === 'waiting') {
+      if (w > 0) {
+        sub = `${plural(wt, 'agente parado', 'agentes parados')} precisando de você // ${plural(
+          w,
+          'outro ainda trabalhando',
+          'outros ainda trabalhando'
+        )}`;
+      } else {
+        sub = `${plural(wt, 'agente parado', 'agentes parados')} precisando de você agora`;
+      }
+    } else if (bannerState === 'working') {
+      sub = `${plural(w, 'agente em execução', 'agentes em execução')} // operação em andamento`;
+    } else {
+      sub = 'nenhum agente ativo // painel em escuta';
+    }
+    el.heroSub.textContent = sub;
+
+    el.heroCode.textContent = `// ${data.host || 'local'} · ${w} em execução · ${wt} aguardando você · ${d} concluído${
+      d === 1 ? '' : 's'
+    } recente${d === 1 ? '' : 's'}`;
+
+    el.footMode.textContent =
+      bannerState === 'waiting'
+        ? 'ALERTA ATIVO'
+        : bannerState === 'working'
+        ? 'OPERAÇÃO ATIVA'
+        : 'ESCUTA ATIVA';
+
+    updateClocks();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Conexão                                                             */
+  /* ------------------------------------------------------------------ */
+
+  function setOffline(offline) {
+    el.body.classList.toggle('offline', offline);
+    el.offlineBar.hidden = !offline;
+    el.conn.innerHTML = `<i></i> ${offline ? 'LINK PERDIDO' : 'ONLINE'}`;
+    if (offline && !firstLoadDone) {
+      el.heroCode.textContent = '// servidor inacessível — tentando novamente…';
+      el.heroSub.textContent = 'sem telemetria // tentando reconectar';
+    }
+  }
+
+  let fetching = false;
+  async function fetchState() {
+    if (fetching) return;
+    fetching = true;
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      firstLoadDone = true;
+      lastSuccessAt = Date.now();
+      setOffline(false);
+      renderState(data);
+    } catch {
+      setOffline(true);
+      updateClocks();
+    } finally {
+      fetching = false;
+      setTimeout(fetchState, 2000);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Tela cheia, cursor, eventos                                         */
+  /* ------------------------------------------------------------------ */
+
+  function applyTheme(theme) {
+    const light = theme === 'light';
+    if (light) document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    if (el.themeBtn) {
+      el.themeBtn.textContent = light ? '☾ ESCURO' : '☀ CLARO';
+      el.themeBtn.setAttribute('aria-pressed', String(light));
+      el.themeBtn.title = light ? 'Voltar ao tema escuro (T)' : 'Ativar tema claro (T)';
+    }
+    try {
+      localStorage.setItem('agents-panel-theme', light ? 'light' : 'dark');
+      localStorage.removeItem('agentes-panel-theme');
+    } catch {
+      /* sem persistencia */
+    }
+  }
+
+  function toggleTheme() {
+    const light = document.documentElement.dataset.theme === 'light';
+    applyTheme(light ? 'dark' : 'light');
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }
+
+  function updateFsLabel() {
+    el.fsBtn.textContent = document.fullscreenElement ? '[ SAIR DA TELA ]' : '[ TELA CHEIA ]';
+  }
+
+  el.fsBtn.addEventListener('click', toggleFullscreen);
+  el.themeBtn?.addEventListener('click', toggleTheme);
+  document.addEventListener('fullscreenchange', updateFsLabel);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'f' || ev.key === 'F') {
+      if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) toggleFullscreen();
+    }
+    if (ev.key === 't' || ev.key === 'T') {
+      if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) toggleTheme();
+    }
+  });
+  applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+
+  let cursorTimer = null;
+  function wakeCursor() {
+    el.body.classList.remove('cursor-idle');
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => el.body.classList.add('cursor-idle'), 4000);
+  }
+  window.addEventListener('mousemove', wakeCursor, { passive: true });
+  window.addEventListener('mousedown', wakeCursor, { passive: true });
+  window.addEventListener('keydown', wakeCursor, { passive: true });
+  wakeCursor();
+
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(() => fitBanner());
+    ro.observe(el.bannerStage);
+  } else {
+    window.addEventListener('resize', fitBanner);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      // força atualização imediata ao voltar para a aba
+      if (!fetching) setTimeout(fetchState, 0);
+    }
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Boot                                                                */
+  /* ------------------------------------------------------------------ */
+
+  el.body.dataset.state = 'quiet';
+  applyBannerState('quiet');
+  updateClocks();
+  setInterval(updateClocks, 1000);
+  fetchState();
+})();

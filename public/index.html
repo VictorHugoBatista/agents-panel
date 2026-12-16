@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#05070d">
+  <title>HOSAKA // ONO-SENDAI CYBERSPACE 7</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script>
+    try {
+      const savedTheme =
+        localStorage.getItem('agents-panel-theme') ||
+        localStorage.getItem('agentes-panel-theme');
+      if (savedTheme === 'light') {
+        document.documentElement.dataset.theme = 'light';
+      }
+    } catch (e) {}
+  </script>
+</head>
+<body data-state="quiet">
+  <div class="backdrop" aria-hidden="true">
+    <div class="bg-glow glow-a"></div>
+    <div class="bg-glow glow-b"></div>
+    <div class="retro-sun"></div>
+    <div class="grid-floor"></div>
+    <div class="scanlines"></div>
+    <div class="vignette"></div>
+    <div class="beam"></div>
+  </div>
+
+  <header class="hud">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">HOSAKA<span>//</span>ONO-SENDAI CYBERSPACE 7</div>
+        <div class="brand-sub">CENTRAL DE OPERAÇÕES AUTÔNOMAS</div>
+      </div>
+    </div>
+
+    <div class="hud-right">
+      <div class="source-pills" id="sources" aria-label="Fontes de dados"></div>
+      <button class="hud-btn theme-btn" id="theme-btn" type="button" title="Alternar tema claro/escuro (T)" aria-pressed="false">☀ CLARO</button>
+      <button class="hud-btn" id="fs-btn" type="button" title="Tela cheia (F)">[ TELA CHEIA ]</button>
+      <div class="clock">
+        <div class="clock-time" id="clock-time">--:--:--</div>
+        <div class="clock-date" id="clock-date">---</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="hero" aria-label="Estado geral">
+      <div class="hero-frame">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+
+        <div class="hero-topline">
+          <span class="tag">SYS.STATUS</span>
+          <span class="hero-code" id="hero-code">// estabelecendo link com o servidor…</span>
+          <span class="tag tag-dim" id="hero-sync">SYNC --</span>
+        </div>
+
+        <div class="banner-stage" id="banner-stage">
+          <pre class="banner-extrude" id="banner-extrude" aria-hidden="true"></pre>
+          <pre class="banner" id="banner" aria-live="polite"></pre>
+        </div>
+
+        <div class="hero-sub">
+          <div class="hero-sub-left">
+            <span class="chev" aria-hidden="true">▸▸</span>
+            <span id="hero-sub">aguardando telemetria</span>
+          </div>
+          <div class="signal" id="signal" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="limits" aria-label="Limites de uso">
+      <div class="limits-bar">
+        <div class="limits-title">
+          <div><span class="slash">//</span> LIMITES DE USO</div>
+          <div class="limits-sub">quotas dos serviços</div>
+        </div>
+        <div class="limits-group" id="limit-opencode"></div>
+        <div class="limits-sep" aria-hidden="true"></div>
+        <div class="limits-group" id="limit-claude"></div>
+      </div>
+    </section>
+
+    <section class="roster" aria-label="Agentes">
+      <div class="roster-head">
+        <div class="roster-title">
+          <span class="slash">//</span> AGENTES EM CAMPO
+          <span class="count" id="roster-count">00</span>
+        </div>
+        <div class="roster-legend">
+          <span class="legend working"><i></i>TRABALHANDO</span>
+          <span class="legend waiting"><i></i>AGUARDANDO VOCÊ</span>
+          <span class="legend done"><i></i>CONCLUÍDO</span>
+        </div>
+      </div>
+      <div class="cards" id="cards"></div>
+      <div class="empty" id="empty" hidden>
+        <div class="empty-line"><span class="dim">┌─[ NENHUM AGENTE EM CAMPO ]</span></div>
+        <div class="empty-line"><span class="dim">└─</span> o painel está em escuta. assim que um agente começar, ele aparece aqui<span class="cursor">▮</span></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span class="foot-left">ORBITAL LINK <span class="dim">//</span> <span id="foot-mode">ESCUTA ATIVA</span></span>
+    <span class="foot-mid dim">HOSAKA // ONO-SENDAI CYBERSPACE 7 · TELEMETRIA LOCAL · LOOPBACK</span>
+    <span class="conn" id="conn"><i></i> ONLINE</span>
+  </footer>
+
+  <div class="offline-bar" id="offline-bar" hidden>
+    <span class="offline-blink">⚠</span> LINK COM O SERVIDOR PERDIDO — EXIBINDO ÚLTIMA LEITURA · TENTANDO RECONECTAR
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

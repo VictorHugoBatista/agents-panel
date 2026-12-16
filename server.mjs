@@ -1,0 +1,836 @@
+#!/usr/bin/env node
+/**
+ * agents-panel — painel web para acompanhar agentes de IA (OpenCode + Claude Code).
+ * Hosaka // Ono-Sendai Cyberspace 7.
+ * Servidor local sem dependencias externas.
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const HOME = process.env.HOME || os.homedir();
+const OPENCODE_SERVICE = path.join(HOME, '.local/state/opencode/service.json');
+const OPENCODE_DB = path.join(HOME, '.local/share/opencode/opencode.db');
+const CLAUDE_SESSIONS = path.join(HOME, '.claude/sessions');
+const CLAUDE_PROJECTS = path.join(HOME, '.claude/projects');
+const ORCA_USAGE_READINGS = path.join(HOME, '.config/orca/orca-usage-readings.json');
+
+const PORT = Number(process.env.PORT || 8787);
+const HOST = process.env.HOST || '127.0.0.1';
+const RECENT_MS = Number(process.env.RECENT_MINUTES || 30) * 60_000;
+const HTTP_TIMEOUT_MS = 1500;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+};
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function firstLine(text, max = 110) {
+  if (!text) return '';
+  const line = String(text).split(/\r?\n/).find((l) => l.trim().length) || '';
+  const clean = line.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean;
+}
+
+function basename(p) {
+  if (!p) return '';
+  return path.basename(String(p).replace(/[\\/]+$/, '')) || String(p);
+}
+
+function shortModel(model) {
+  if (!model) return '';
+  if (typeof model === 'string') return model;
+  const id = model.id || model.modelID || model.model || '';
+  const provider = model.providerID || '';
+  return id || provider;
+}
+
+function summarizeTool(name, input) {
+  const n = name || 'ferramenta';
+  const i = input && typeof input === 'object' ? input : {};
+  const cmd = i.command || i.cmd || i.script || i.shell;
+  if (cmd) return `${n} · ${firstLine(cmd, 96)}`;
+  const file = i.filePath || i.file_path || i.path || i.file || i.target || i.notebook_path;
+  if (file) {
+    const extra = i.description ? ` — ${firstLine(i.description, 50)}` : '';
+    return `${n} · ${file}${extra}`;
+  }
+  const q = i.query || i.url || i.pattern || i.description || i.prompt || i.task || i.title;
+  if (q) return `${n} · ${firstLine(q, 80)}`;
+  return n;
+}
+
+function clampText(s, max = 96) {
+  s = String(s ?? '');
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+async function fetchJson(url, options = {}, timeoutMs = HTTP_TIMEOUT_MS) {
+  const res = await fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  try {
+    const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
+    if (cmd.trim() && !/claude/i.test(cmd)) return false;
+  } catch {
+    /* /proc indisponivel: confia no kill(0) */
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* OpenCode                                                            */
+/* ------------------------------------------------------------------ */
+
+function openOpenCodeDb() {
+  if (!fs.existsSync(OPENCODE_DB)) return null;
+  try {
+    const db = new DatabaseSync(OPENCODE_DB, { readOnly: true });
+    db.exec('PRAGMA busy_timeout = 400');
+    return db;
+  } catch {
+    return null;
+  }
+}
+
+function getOpenCodeAction(db, sessionId) {
+  if (!db) return null;
+  try {
+    const tools = db
+      .prepare(
+        "SELECT data FROM session_part WHERE session_id = ? AND type = 'tool' ORDER BY time_updated DESC LIMIT 12"
+      )
+      .all(sessionId);
+    for (const row of tools) {
+      try {
+        const d = JSON.parse(row.data);
+        if (d?.state?.status === 'running') {
+          return { kind: 'tool', text: `executando ${summarizeTool(d.name, d.state.input)}` };
+        }
+      } catch {
+        /* ignora linha malformada */
+      }
+    }
+    const last = db
+      .prepare(
+        'SELECT type, data FROM session_part WHERE session_id = ? ORDER BY time_updated DESC LIMIT 1'
+      )
+      .get(sessionId);
+    if (last) {
+      if (last.type === 'reasoning') return { kind: 'think', text: 'raciocinando…' };
+      if (last.type === 'text') return { kind: 'text', text: 'escrevendo resposta…' };
+      if (last.type === 'tool') {
+        try {
+          const d = JSON.parse(last.data);
+          const st = d?.state?.status;
+          if (st === 'completed') return { kind: 'tool', text: 'processando resultado…' };
+          if (st === 'error') return { kind: 'tool', text: 'tratando erro de ferramenta…' };
+        } catch {
+          /* ignora */
+        }
+      }
+    }
+  } catch {
+    /* banco ocupado/mudou: sem detalhe extra */
+  }
+  return null;
+}
+
+function getOpenCodeParents(db, ids) {
+  const parents = new Map();
+  if (!db || !ids.length) return parents;
+  try {
+    const stmt = db.prepare('SELECT parent_id FROM session_v2 WHERE id = ?');
+    for (const id of ids) {
+      const row = stmt.get(id);
+      if (row?.parent_id) parents.set(id, row.parent_id);
+    }
+  } catch {
+    /* ignora */
+  }
+  return parents;
+}
+
+function unavailableOpenCodeLimits(error, now) {
+  return { ok: false, error, fetchedAt: now, workspace: null, windows: [] };
+}
+
+async function collectOpenCode(now) {
+  const source = { id: 'opencode', label: 'OpenCode', ok: false, error: null };
+  let service;
+  try {
+    service = JSON.parse(await fsp.readFile(OPENCODE_SERVICE, 'utf8'));
+  } catch (err) {
+    source.error = 'servico local nao encontrado';
+    return { source, sessions: [], limits: unavailableOpenCodeLimits('servico local nao encontrado', now) };
+  }
+  if (!service?.url || !service?.password) {
+    source.error = 'servico sem url/senha';
+    return { source, sessions: [], limits: unavailableOpenCodeLimits('servico sem credenciais', now) };
+  }
+
+  const auth = 'Basic ' + Buffer.from(`opencode:${service.password}`).toString('base64');
+  const headers = { Authorization: auth, Accept: 'application/json' };
+  const api = (p) => fetchJson(service.url + p, { headers });
+
+  let listRes;
+  let activeRes;
+  let usageRes;
+  try {
+    [listRes, activeRes, usageRes] = await Promise.all([
+      api('/api/session'),
+      api('/api/session/active'),
+      api('/api/experimental/usage/limits').catch((err) => ({ __error: err })),
+    ]);
+  } catch (err) {
+    source.error = 'API local fora do ar';
+    return { source, sessions: [], limits: unavailableOpenCodeLimits('API local fora do ar', now) };
+  }
+  source.ok = true;
+
+  const limits = unavailableOpenCodeLimits('limites indisponiveis', now);
+  if (usageRes && !usageRes.__error) {
+    try {
+      const payload = usageRes?.data ?? usageRes;
+      const go = payload?.go || {};
+      const defs = [
+        ['rolling', 'ROTATIVO'],
+        ['weekly', 'SEMANAL'],
+        ['monthly', 'MENSAL'],
+      ];
+      limits.windows = defs
+        .filter(([key]) => go[key] && typeof go[key] === 'object')
+        .map(([key, label]) => ({
+          id: key,
+          label,
+          percent: Number(go[key].percent) || 0,
+          limited: Boolean(go[key].limited),
+          resetsAt: Number(go[key].resetsAt) || null,
+        }));
+      limits.ok = limits.windows.length > 0;
+      limits.error = limits.ok ? null : 'retorno sem janelas de uso';
+      limits.workspace = payload?.workspace?.name || null;
+    } catch (err) {
+      limits.error = 'resposta de limites invalida';
+    }
+  }
+
+  const list = Array.isArray(listRes?.data) ? listRes.data : [];
+  const activeMap = activeRes?.data && typeof activeRes.data === 'object' ? activeRes.data : {};
+  const activeIds = Object.keys(activeMap);
+  const byId = new Map(list.map((s) => [s.id, s]));
+
+  // Sessoes ativas que nao vieram na lista de 50 mais recentes
+  await Promise.all(
+    activeIds
+      .filter((id) => !byId.has(id))
+      .map(async (id) => {
+        try {
+          const detail = await api(`/api/session/${encodeURIComponent(id)}`);
+          if (detail?.data) byId.set(id, detail.data);
+        } catch {
+          /* ignora */
+        }
+      })
+  );
+
+  const db = openOpenCodeDb();
+  const parents = getOpenCodeParents(db, activeIds);
+  const activeSet = new Set(activeIds);
+
+  // Acoes e estados de espera de cada sessao ativa
+  const details = new Map();
+  await Promise.all(
+    activeIds.map(async (id) => {
+      const info = { waiting: null, action: null };
+      try {
+        const [perm, form] = await Promise.allSettled([
+          api(`/api/session/${encodeURIComponent(id)}/permission`),
+          api(`/api/session/${encodeURIComponent(id)}/form`),
+        ]);
+        if (perm.status === 'fulfilled') {
+          const arr = Array.isArray(perm.value?.data) ? perm.value.data : [];
+          if (arr.length) info.waiting = 'aguardando permissão';
+        }
+        if (!info.waiting && form.status === 'fulfilled') {
+          const arr = Array.isArray(form.value?.data) ? form.value.data : [];
+          if (arr.length) info.waiting = 'aguardando sua resposta';
+        }
+      } catch {
+        /* ignora */
+      }
+      info.action = getOpenCodeAction(db, id);
+      details.set(id, info);
+    })
+  );
+  try {
+    db?.close();
+  } catch {
+    /* ignora */
+  }
+
+  // Raiz de cada sessao ativa (para agrupar subagentes)
+  const rootOf = (id) => {
+    let cur = id;
+    const seen = new Set();
+    while (parents.get(cur) && activeSet.has(parents.get(cur)) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = parents.get(cur);
+    }
+    return cur;
+  };
+
+  const roots = new Map(); // rootId -> { subagents, waiting }
+  for (const id of activeIds) {
+    const root = rootOf(id);
+    if (!roots.has(root)) roots.set(root, { subagents: 0, waitingFromChild: null });
+    if (root !== id) {
+      const entry = roots.get(root);
+      entry.subagents += 1;
+      const childInfo = details.get(id);
+      if (childInfo?.waiting && !entry.waitingFromChild) entry.waitingFromChild = childInfo.waiting;
+    }
+  }
+
+  const sessions = [];
+  for (const id of activeIds) {
+    const root = rootOf(id);
+    if (root !== id) continue;
+    const s = byId.get(id);
+    if (!s) continue;
+    const info = details.get(id) || {};
+    const rootInfo = roots.get(id) || { subagents: 0, waitingFromChild: null };
+    const time = s.time || {};
+    const start = time.busy && time.busy >= (time.idle || 0) ? time.busy : time.created || now;
+    const waiting = info.waiting || rootInfo.waitingFromChild;
+    let action = info.action?.text || null;
+    if (info.waiting) action = info.waiting;
+    else if (rootInfo.waitingFromChild && !info.action) action = rootInfo.waitingFromChild;
+    const tokens = s.tokens || {};
+    const totalTokens =
+      (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0);
+
+    sessions.push({
+      id: `opencode:${s.id}`,
+      sessionId: s.id,
+      source: 'opencode',
+      sourceLabel: 'OPENCODE',
+      state: waiting ? 'waiting' : 'working',
+      waitingFor: waiting || null,
+      title: clampText((s.title || '').trim() || 'Sessão sem título', 90),
+      project: basename(s.location?.directory),
+      directory: s.location?.directory || '',
+      model: shortModel(s.model),
+      action: action || (waiting ? waiting : 'trabalhando…'),
+      actionKind: info.action?.kind || (waiting ? 'wait' : 'think'),
+      subagents: rootInfo.subagents,
+      startedAt: start,
+      updatedAt: time.updated || start,
+      completedAt: null,
+      elapsedMs: Math.max(0, now - start),
+      tokens: totalTokens || 0,
+      cost: s.cost || 0,
+      htmlUrl: null,
+    });
+  }
+
+  // Concluidos recentes (apenas sessoes raiz)
+  const done = [];
+  for (const s of list) {
+    if (activeSet.has(s.id) || s.parentID) continue;
+    const time = s.time || {};
+    const completedAt = time.idle || time.updated || 0;
+    if (!completedAt || now - completedAt > RECENT_MS) continue;
+    if (time.idle && time.busy && time.idle < time.busy) continue;
+    const start = time.busy && time.busy <= completedAt ? time.busy : time.created || completedAt;
+    const tokens = s.tokens || {};
+    done.push({
+      id: `opencode:${s.id}`,
+      sessionId: s.id,
+      source: 'opencode',
+      sourceLabel: 'OPENCODE',
+      state: 'done',
+      waitingFor: null,
+      title: clampText((s.title || '').trim() || 'Sessão sem título', 90),
+      project: basename(s.location?.directory),
+      directory: s.location?.directory || '',
+      model: shortModel(s.model),
+      action: s.outcome === 'failed' ? 'terminou com erro' : 'concluído',
+      actionKind: s.outcome === 'failed' ? 'error' : 'done',
+      subagents: 0,
+      startedAt: start,
+      updatedAt: completedAt,
+      completedAt,
+      elapsedMs: Math.max(0, completedAt - start),
+      tokens: (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0),
+      cost: s.cost || 0,
+      htmlUrl: null,
+    });
+  }
+  done.sort((a, b) => b.completedAt - a.completedAt);
+  sessions.push(...done.slice(0, 8));
+
+  return { source, sessions, limits };
+}
+
+/* ------------------------------------------------------------------ */
+/* Claude Code                                                         */
+/* ------------------------------------------------------------------ */
+
+const transcriptCache = new Map(); // sessionId -> path
+
+async function findTranscript(sessionId, logPath) {
+  if (logPath && fs.existsSync(logPath)) return logPath;
+  if (transcriptCache.has(sessionId)) {
+    const p = transcriptCache.get(sessionId);
+    if (fs.existsSync(p)) return p;
+  }
+  try {
+    const dirs = await fsp.readdir(CLAUDE_PROJECTS, { withFileTypes: true });
+    for (const d of dirs) {
+      if (!d.isDirectory()) continue;
+      const candidate = path.join(CLAUDE_PROJECTS, d.name, `${sessionId}.jsonl`);
+      try {
+        await fsp.access(candidate);
+        transcriptCache.set(sessionId, candidate);
+        return candidate;
+      } catch {
+        /* continua */
+      }
+    }
+  } catch {
+    /* sem pasta de projetos */
+  }
+  return null;
+}
+
+async function readClaudeTranscript(file) {
+  const info = {
+    title: '',
+    model: '',
+    promptPreview: '',
+    lastAssistant: null,
+    lastUserPromptTs: 0,
+    lastToolResultTs: 0,
+    lastEventTs: 0,
+    lastAssistantText: '',
+  };
+  if (!file) return info;
+  let fh;
+  try {
+    const stat = await fsp.stat(file);
+    const start = Math.max(0, stat.size - 300_000);
+    fh = await fsp.open(file, 'r');
+    const buf = Buffer.alloc(stat.size - start);
+    await fh.read(buf, 0, buf.length, start);
+    let text = buf.toString('utf8');
+    if (start > 0) text = text.slice(text.indexOf('\n') + 1);
+    const lines = text.split('\n');
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let d;
+      try {
+        d = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const ts = d.timestamp ? Date.parse(d.timestamp) || 0 : 0;
+      if (ts > info.lastEventTs) info.lastEventTs = ts;
+      if (d.type === 'ai-title' && d.aiTitle) info.title = d.aiTitle;
+      const msg = d.message;
+      if (!msg || typeof msg !== 'object') continue;
+      if (d.type === 'assistant') {
+        const content = Array.isArray(msg.content) ? msg.content : [];
+        const toolUses = content.filter((b) => b && b.type === 'tool_use');
+        const texts = content
+          .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+          .map((b) => b.text)
+          .join(' ');
+        if (msg.model) info.model = msg.model;
+        if (texts) info.lastAssistantText = texts;
+        info.lastAssistant = {
+          ts,
+          stopReason: msg.stop_reason || null,
+          toolUses,
+          texts,
+        };
+      } else if (d.type === 'user') {
+        const content = msg.content;
+        if (Array.isArray(content) && content.some((b) => b && b.type === 'tool_result')) {
+          if (ts > info.lastToolResultTs) info.lastToolResultTs = ts;
+        } else {
+          let txt = '';
+          if (typeof content === 'string') txt = content;
+          else if (Array.isArray(content)) {
+            txt = content
+              .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+              .map((b) => b.text)
+              .join(' ');
+          }
+          const clean = txt.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+          if (clean) {
+            info.lastUserPromptTs = Math.max(info.lastUserPromptTs, ts);
+            info.promptPreview = firstLine(clean, 80);
+          }
+        }
+      }
+    }
+  } catch {
+    /* arquivo mudou/ilegivel */
+  } finally {
+    try {
+      await fh?.close();
+    } catch {
+      /* ignora */
+    }
+  }
+  return info;
+}
+
+function mapClaudeState(reg) {
+  const tempo = reg.tempo;
+  const status = String(reg.status || '').toLowerCase();
+  const state = String(reg.state || '').toLowerCase();
+  if (reg.waitingFor || reg.needs || tempo === 'blocked' || /waiting|blocked|needs_/.test(status) || /needs_/.test(state)) {
+    return 'waiting';
+  }
+  if (tempo === 'active' || /^(busy|working|running|active)$/.test(status) || state === 'working' || state === 'active') {
+    return 'working';
+  }
+  if (tempo === 'idle' || /^(idle|done|finished)$/.test(status) || state === 'done' || state === 'failed') {
+    return 'done';
+  }
+  return null;
+}
+
+function unavailableClaudeLimits(error) {
+  return { ok: false, error, updatedAt: null, windows: [] };
+}
+
+function collectClaudeLimits(now) {
+  const limits = unavailableClaudeLimits('sem leitura local de limites');
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(ORCA_USAGE_READINGS, 'utf8'));
+  } catch (err) {
+    limits.error = err?.code === 'ENOENT' ? 'sem leitura local do Claude' : 'nao foi possivel ler limites do Claude';
+    return limits;
+  }
+  try {
+    const series = data?.series && typeof data.series === 'object' ? data.series : {};
+    const labels = {
+      session: 'JANELA 5H',
+      weekly: 'SEMANAL',
+      fableWeekly: 'FABLE SEMANAL',
+    };
+    const order = ['session', 'weekly', 'fableWeekly'];
+    const collected = new Map();
+    for (const [key, value] of Object.entries(series)) {
+      const parts = String(key).split('|');
+      if (parts.length < 4 || parts[1] !== 'claude') continue;
+      const account = parts[2];
+      const win = parts.slice(3).join('|');
+      if (!Object.prototype.hasOwnProperty.call(labels, win)) continue;
+      const points = Array.isArray(value?.points) ? value.points : [];
+      if (!points.length) continue;
+      let last = points[0];
+      for (const p of points) {
+        if (Array.isArray(p) && Number(p[0]) > Number(last[0])) last = p;
+      }
+      const ts = Number(last[0]);
+      if (!Number.isFinite(ts)) continue;
+      const percent = Number(last[1]);
+      const resetSec = last[2] === null || last[2] === undefined ? NaN : Number(last[2]);
+      const candidate = {
+        id: win,
+        label: labels[win] || win.toUpperCase(),
+        percent: Number.isFinite(percent) ? percent : 0,
+        limited: Number.isFinite(percent) && percent >= 100,
+        resetsAt: Number.isFinite(resetSec) ? resetSec * 1000 : null,
+        updatedAt: ts * 1000,
+        _local: parts[0] === 'local',
+        _default: account === 'default',
+      };
+      const existing = collected.get(win);
+      // prefere leitura local e conta default
+      const better =
+        !existing ||
+        (candidate._local && !existing._local) ||
+        (candidate._local === existing._local && candidate._default && !existing._default) ||
+        (candidate._local === existing._local && candidate._default === existing._default && candidate.updatedAt > existing.updatedAt);
+      if (better) collected.set(win, candidate);
+    }
+    const windows = [...collected.values()];
+    windows.sort((a, b) => {
+      const ia = order.indexOf(a.id);
+      const ib = order.indexOf(b.id);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a.id.localeCompare(b.id);
+    });
+    if (!windows.length) {
+      limits.error = 'sem leituras do Claude';
+      return limits;
+    }
+    limits.ok = true;
+    limits.error = null;
+    limits.updatedAt = Math.max(...windows.map((w) => w.updatedAt || 0));
+    limits.windows = windows.map(({ _local, _default, ...w }) => w);
+  } catch {
+    limits.error = 'formato de leitura do Claude inesperado';
+  }
+  return limits;
+}
+
+async function collectClaude(now) {
+  const source = { id: 'claude', label: 'Claude Code', ok: false, error: null };
+  const limits = collectClaudeLimits(now);
+  let files = [];
+  try {
+    files = (await fsp.readdir(CLAUDE_SESSIONS)).filter((f) => /^\d+\.json$/.test(f));
+    source.ok = true;
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      source.ok = true;
+      files = [];
+    } else {
+      source.error = 'nao foi possivel ler sessoes';
+      return { source, sessions: [], limits };
+    }
+  }
+
+  const sessions = [];
+  for (const file of files) {
+    let reg;
+    try {
+      reg = JSON.parse(await fsp.readFile(path.join(CLAUDE_SESSIONS, file), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!reg?.sessionId || !reg?.pid) continue;
+    const alive = pidAlive(reg.pid);
+    const updatedAt = reg.statusUpdatedAt || reg.updatedAt || reg.startedAt || 0;
+    if (!alive && now - updatedAt > RECENT_MS) continue;
+
+    let state = mapClaudeState(reg);
+    const transcript = await findTranscript(reg.sessionId, reg.logPath);
+    const info = await readClaudeTranscript(transcript);
+
+    // Fallback pelo transcript quando o registro nao traz estado
+    if (!state) {
+      const la = info.lastAssistant;
+      if (!la) state = alive ? 'working' : 'done';
+      else if (la.stopReason && la.stopReason !== 'tool_use' && info.lastUserPromptTs <= la.ts) state = 'done';
+      else state = alive ? 'working' : 'done';
+    }
+
+    // Sessao morta e que nao estava ociosa/concluida = registro antigo; evita fantasma trabalhando
+    if (!alive) {
+      if (state === 'working' || state === 'waiting') {
+        const wasIdle = /^(idle|done|finished)$/.test(String(reg.status || '').toLowerCase()) || reg.tempo === 'idle' || reg.state === 'done';
+        if (!wasIdle) continue;
+      }
+      state = 'done';
+    }
+
+    if (state === 'done' && now - updatedAt > RECENT_MS) continue;
+
+    const waitingFor = reg.waitingFor || reg.needs || (state === 'waiting' ? 'sua resposta' : null);
+    let action;
+    let actionKind = 'think';
+    const la = info.lastAssistant;
+    if (state === 'waiting') {
+      actionKind = 'wait';
+      const pendingTool = la?.toolUses?.length && la.ts >= info.lastToolResultTs ? la.toolUses[0] : null;
+      if (waitingFor && pendingTool) {
+        action = `aguardando ${waitingFor} · ${summarizeTool(pendingTool.name, pendingTool.input)}`;
+      } else if (waitingFor) {
+        action = `aguardando ${waitingFor}`;
+      } else {
+        action = 'aguardando sua resposta';
+      }
+    } else if (state === 'working') {
+      const pendingTool = la?.toolUses?.length && la.ts >= info.lastToolResultTs ? la.toolUses[0] : null;
+      if (pendingTool) {
+        actionKind = 'tool';
+        action = `executando ${summarizeTool(pendingTool.name, pendingTool.input)}`;
+      } else if (info.lastToolResultTs > (la?.ts || 0)) {
+        action = 'processando resultado…';
+      } else if (reg.detail) {
+        action = clampText(reg.detail, 96);
+      } else {
+        action = 'trabalhando…';
+      }
+    } else {
+      actionKind = 'done';
+      action = reg.state === 'failed' ? 'terminou com erro' : 'concluído';
+    }
+
+    const startedAt = reg.startedAt || info.lastUserPromptTs || updatedAt || now;
+    const turnStart = state === 'done' ? startedAt : info.lastUserPromptTs || startedAt;
+    const completedAt = state === 'done' ? updatedAt : null;
+
+    sessions.push({
+      id: `claude:${reg.sessionId}`,
+      sessionId: reg.sessionId,
+      source: 'claude',
+      sourceLabel: 'CLAUDE CODE',
+      state,
+      waitingFor,
+      title: clampText(info.title || info.promptPreview || reg.name || basename(reg.cwd) || 'Sessão Claude', 90),
+      project: basename(reg.cwd),
+      directory: reg.cwd || '',
+      model: shortModel(info.model) || reg.model || '',
+      action,
+      actionKind,
+      subagents: 0,
+      startedAt: turnStart,
+      updatedAt: reg.updatedAt || updatedAt,
+      completedAt,
+      elapsedMs: Math.max(0, (completedAt || now) - turnStart),
+      tokens: 0,
+      cost: 0,
+      htmlUrl: null,
+    });
+  }
+
+  return { source, sessions, limits };
+}
+
+/* ------------------------------------------------------------------ */
+/* Agregacao                                                           */
+/* ------------------------------------------------------------------ */
+
+let lastGood = null;
+
+async function buildState() {
+  const now = Date.now();
+  const [oc, cl] = await Promise.all([
+    collectOpenCode(now).catch((err) => ({
+      source: { id: 'opencode', label: 'OpenCode', ok: false, error: String(err?.message || err) },
+      sessions: [],
+      limits: unavailableOpenCodeLimits('falha ao coletar limites', now),
+    })),
+    collectClaude(now).catch((err) => ({
+      source: { id: 'claude', label: 'Claude Code', ok: false, error: String(err?.message || err) },
+      sessions: [],
+      limits: unavailableClaudeLimits('falha ao coletar limites do Claude'),
+    })),
+  ]);
+
+  const order = { waiting: 0, working: 1, done: 2 };
+  const sessions = [...oc.sessions, ...cl.sessions].sort((a, b) => {
+    const d = order[a.state] - order[b.state];
+    if (d !== 0) return d;
+    if (a.state === 'done') return (b.completedAt || 0) - (a.completedAt || 0);
+    return (b.startedAt || 0) - (a.startedAt || 0);
+  });
+
+  const waiting = sessions.filter((s) => s.state === 'waiting').length;
+  const working = sessions.filter((s) => s.state === 'working').length;
+  const done = sessions.filter((s) => s.state === 'done').length;
+  const bannerState = waiting > 0 ? 'waiting' : working > 0 ? 'working' : 'quiet';
+
+  const state = {
+    generatedAt: now,
+    host: os.hostname(),
+    bannerState,
+    counts: { waiting, working, done },
+    sources: [oc.source, cl.source],
+    limits: {
+      opencode: oc.limits || unavailableOpenCodeLimits('limites indisponiveis', now),
+      claude: cl.limits || unavailableClaudeLimits('sem leitura local do Claude'),
+    },
+    sessions,
+  };
+  lastGood = state;
+  return state;
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP                                                                */
+/* ------------------------------------------------------------------ */
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+async function serveStatic(res, urlPath) {
+  const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+  if (!/^(index\.html|style\.css|app\.js|favicon\.svg)$/.test(rel)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404');
+    return;
+  }
+  const file = path.join(PUBLIC_DIR, rel);
+  try {
+    const buf = await fsp.readFile(file);
+    const ext = path.extname(file);
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+      'Content-Length': buf.length,
+    });
+    res.end(buf);
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404');
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (req.method === 'GET' && url.pathname === '/api/state') {
+      const state = await buildState();
+      sendJson(res, 200, state);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/favicon.svg') {
+      await serveStatic(res, url.pathname);
+      return;
+    }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      await serveStatic(res, url.pathname);
+      return;
+    }
+    sendJson(res, 405, { error: 'method not allowed' });
+  } catch (err) {
+    sendJson(res, 500, { error: String(err?.message || err), stale: lastGood });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[agents-panel] ouvindo em http://${HOST}:${PORT}`);
+});

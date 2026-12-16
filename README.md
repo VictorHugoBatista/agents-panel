@@ -1,0 +1,60 @@
+# agents-panel — Hosaka // Ono-Sendai Cyberspace 7
+
+Painel web local para deixar aberto numa tela enquanto agentes de IA rodam.
+O nome na tela é uma homenagem a Neuromancer: a Hosaka e o console
+Ono-Sendai Cyberspace 7. O projeto em si se chama `agents-panel`.
+
+Mostra um letreiro gigante em letras bloco — `ROBOS TRABALHANDO` em ciano,
+`ROBOS PARADOS` em âmbar quando algum agente espera você e `ROBOS EM REPOUSO`
+em azul acinzentado quando não há agente ativo nem pendência — além de uma
+faixa de limites de uso e um cartão por agente com projeto, tarefa, ação
+atual, modelo e tempo decorrido.
+
+## Abrir
+
+Com o serviço de usuário ativo:
+
+```
+http://127.0.0.1:8787
+```
+
+Atalhos na página: `F` ou botão `[ TELA CHEIA ]` alternam tela cheia; `T` ou
+o botão pequeno `☀ CLARO` alternam entre tema escuro e claro (a escolha fica
+salva no navegador); o cursor some sozinho depois de 4 segundos parado.
+
+## Operar o serviço
+
+```
+systemctl --user status agents-panel
+systemctl --user restart agents-panel
+journalctl --user -u agents-panel -f
+```
+
+## Fontes lidas
+
+- **OpenCode**: API local do `opencode serve` (endereço e senha em
+  `~/.local/state/opencode/service.json`) e leitura do
+  `~/.local/share/opencode/opencode.db` apenas para mostrar a ferramenta em
+  execução. Sessões aguardando permissão ou resposta aparecem como
+  `AGUARDANDO VOCÊ`. Os limites vêm de `GET /api/experimental/usage/limits`
+  no mesmo servidor local (rotativo, semanal e mensal do OpenCode Go).
+- **Claude Code**: arquivos de registro em `~/.claude/sessions/*.json`,
+  complementados pelo final do transcript em `~/.claude/projects/` para
+  título e ação atual. Os limites (janela de 5h, semanal e Fable semanal) são
+  lidos das leituras que o status line do Orca grava em
+  `~/.config/orca/orca-usage-readings.json`; elas só se atualizam quando há
+  sessão Claude rodando, então o painel mostra “lido há X” e esmaece o grupo
+  quando a última leitura tem mais de 15 minutos.
+
+Sessões concluídas ficam visíveis por 30 minutos. Para mudar isso, ajuste
+`RECENT_MINUTES` no `Environment` do serviço (ou rode `node server.mjs` com a
+variável). `HOST` e `PORT` também são configuráveis; o padrão é escutar só em
+`127.0.0.1`.
+
+## Rodar sem systemd
+
+```
+NODE_NO_WARNINGS=1 node /home/victor/Documents/agents-panel/server.mjs
+```
+
+Sem dependências além do Node 24 (usa o módulo nativo `node:sqlite`).
