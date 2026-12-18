@@ -35,6 +35,53 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
 };
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+};
+
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
+function normalizeHost(value) {
+  let host = String(value || '').trim().toLowerCase();
+  if (!host) return '';
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    return end > 0 ? host.slice(1, end) : '';
+  }
+  const colon = host.indexOf(':');
+  if (colon !== -1) return host.slice(0, colon);
+  return host;
+}
+
+// Valida o cabecalho Host para bloquear DNS rebinding: um site externo que
+// resolva para 127.0.0.1 chega com Host do dominio dele e e recusado.
+function buildAllowedHosts() {
+  const hosts = new Set(LOOPBACK_HOSTS);
+  const hostname = os.hostname().toLowerCase();
+  if (hostname) hosts.add(hostname);
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      const address = String(entry?.address || '').toLowerCase().replace(/%.+$/, '');
+      if (address) hosts.add(address);
+    }
+  }
+  const configured = normalizeHost(HOST);
+  if (configured && configured !== '0.0.0.0' && configured !== '::') hosts.add(configured);
+  for (const part of String(process.env.ALLOWED_HOSTS || '').split(',')) {
+    const extra = normalizeHost(part);
+    if (extra) hosts.add(extra);
+  }
+  return hosts;
+}
+
+const ALLOWED_HOSTS = buildAllowedHosts();
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -804,6 +851,7 @@ async function buildState() {
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(payload),
@@ -811,11 +859,19 @@ function sendJson(res, status, body) {
   res.end(payload);
 }
 
+function sendText(res, status, text) {
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text),
+  });
+  res.end(text);
+}
+
 async function serveStatic(res, urlPath) {
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-  if (!/^(index\.html|style\.css|app\.js|favicon\.svg)$/.test(rel)) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('404');
+  if (!/^(index\.html|style\.css|app\.js|theme\.js|favicon\.svg)$/.test(rel)) {
+    sendText(res, 404, '404');
     return;
   }
   const file = path.join(PUBLIC_DIR, rel);
@@ -823,19 +879,23 @@ async function serveStatic(res, urlPath) {
     const buf = await fsp.readFile(file);
     const ext = path.extname(file);
     res.writeHead(200, {
+      ...SECURITY_HEADERS,
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
       'Content-Length': buf.length,
     });
     res.end(buf);
   } catch {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('404');
+    sendText(res, 404, '404');
   }
 }
 
 const server = http.createServer(async (req, res) => {
   try {
+    if (!ALLOWED_HOSTS.has(normalizeHost(req.headers.host))) {
+      sendJson(res, 403, { error: 'host nao permitido' });
+      return;
+    }
     const url = new URL(req.url || '/', 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/api/state') {
       const state = await buildState();
@@ -857,5 +917,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[agents-panel] ouvindo em http://${HOST}:${PORT}`);
+  const addr = server.address();
+  const listeningPort = addr && typeof addr === 'object' ? addr.port : PORT;
+  console.log(`[agents-panel] ouvindo em http://${HOST}:${listeningPort}`);
 });
