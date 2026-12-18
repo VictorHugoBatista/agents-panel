@@ -58,3 +58,21 @@ NODE_NO_WARNINGS=1 node /home/victor/Documents/agents-panel/server.mjs
 ```
 
 Sem dependências além do Node 24 (usa o módulo nativo `node:sqlite`).
+
+## Segurança
+
+O painel escuta só em `127.0.0.1` por padrão e valida o cabeçalho `Host`
+(aceita loopback, o hostname/IPs locais da máquina e nomes extras em
+`ALLOWED_HOSTS`, separados por vírgula), o que bloqueia DNS rebinding.
+As respostas incluem `Content-Security-Policy`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` e
+`Cross-Origin-Opener-Policy: same-origin`.
+
+Não há autenticação. Se o acesso vier de outra máquina, use um túnel SSH ou
+VPN; não exponha o painel diretamente na rede.
+
+Testes de segurança (sobem um servidor temporário em porta aleatória):
+
+```
+node --test test/security.test.mjs
+```
