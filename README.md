@@ -20,6 +20,7 @@ http://127.0.0.1:8787
 
 Atalhos na página: `F` ou botão `[ TELA CHEIA ]` alternam tela cheia; `T` ou
 o botão pequeno `☀ CLARO` alternam entre tema escuro e claro (a escolha fica
+salva no navegador); `S` alterna entre as abas AGENTES e SISTEMA (também
 salva no navegador); o cursor some sozinho depois de 4 segundos parado.
 
 ## Operar o serviço
@@ -33,7 +34,8 @@ journalctl --user -u agents-panel -f
 ## Fontes lidas
 
 - **OpenCode**: API local do `opencode serve` (endereço e senha em
-  `~/.local/state/opencode/service.json`) e leitura do
+  `~/.local/state/opencode/service.json`, complementados pela descoberta de
+  servidores ativos via `/proc`) e leitura do
   `~/.local/share/opencode/opencode.db` apenas para mostrar a ferramenta em
   execução. Sessões aguardando permissão ou resposta aparecem como
   `AGUARDANDO VOCÊ`. Os limites vêm de `GET /api/experimental/usage/limits`
@@ -50,6 +52,15 @@ Sessões concluídas ficam visíveis por 30 minutos. Para mudar isso, ajuste
 `RECENT_MINUTES` no `Environment` do serviço (ou rode `node server.mjs` com a
 variável). `HOST` e `PORT` também são configuráveis; o padrão é escutar só em
 `127.0.0.1`.
+
+### Aba SISTEMA
+
+A segunda aba mostra telemetria do próprio host, exposta em `GET /api/sys`:
+uso de CPU (delta entre leituras de `/proc/stat`, com barras por núcleo),
+uso de memória e swap (`/proc/meminfo`), load average e temperaturas de
+`/sys/class/hwmon` (com fallback para `/sys/class/thermal/thermal_zone*`).
+Sem hwmon nem thermal_zone — caso comum em guests de VM — a seção de
+temperaturas mostra "nenhum sensor encontrado" e o resto segue funcionando.
 
 ## Rodar sem systemd
 

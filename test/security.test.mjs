@@ -102,11 +102,14 @@ after(async () => {
 
 test('reproduz DNS rebinding: Host externo e recusado com 403', async () => {
   for (const host of ['attacker.example', `attacker.example:${port}`, '127.0.0.1.attacker.example']) {
-    const res = await request('/api/state', { host });
-    assert.equal(res.status, 403, `Host ${host} deveria ser recusado`);
-    const json = JSON.parse(res.body);
-    assert.equal(json.error, 'host nao permitido');
-    assert.equal(json.sessions, undefined);
+    for (const urlPath of ['/api/state', '/api/sys']) {
+      const res = await request(urlPath, { host });
+      assert.equal(res.status, 403, `Host ${host} deveria ser recusado em ${urlPath}`);
+      const json = JSON.parse(res.body);
+      assert.equal(json.error, 'host nao permitido');
+      assert.equal(json.sessions, undefined);
+      assert.equal(json.temps, undefined);
+    }
   }
 });
 
@@ -117,6 +120,10 @@ test('aceita Host loopback legitimo', async () => {
     const json = JSON.parse(res.body);
     assert.ok(Array.isArray(json.sessions));
   }
+  const sys = await request('/api/sys', { host: `127.0.0.1:${port}` });
+  assert.equal(sys.status, 200);
+  const sysJson = JSON.parse(sys.body);
+  assert.ok(sysJson.cpu && sysJson.memory);
 });
 
 test('rejeita requisicao sem cabecalho Host', async () => {
@@ -126,7 +133,7 @@ test('rejeita requisicao sem cabecalho Host', async () => {
 });
 
 test('envia cabecalhos de seguranca em paginas e API', async () => {
-  for (const urlPath of ['/', '/app.js', '/api/state']) {
+  for (const urlPath of ['/', '/app.js', '/api/state', '/api/sys']) {
     const res = await request(urlPath, { host: `127.0.0.1:${port}` });
     assert.equal(res.status, 200, urlPath);
     assert.equal(res.headers['x-content-type-options'], 'nosniff', urlPath);
@@ -161,4 +168,6 @@ test('mantem whitelist de arquivos estaticos e bloqueia escrita', async () => {
   }
   const post = await request('/api/state', { method: 'POST', host: `127.0.0.1:${port}` });
   assert.equal(post.status, 405);
+  const postSys = await request('/api/sys', { method: 'POST', host: `127.0.0.1:${port}` });
+  assert.equal(postSys.status, 405);
 });

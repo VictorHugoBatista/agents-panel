@@ -228,6 +228,104 @@ function unavailableOpenCodeLimits(error, now) {
   return { ok: false, error, fetchedAt: now, workspace: null, windows: [] };
 }
 
+/* A instância ativa do OpenCode nem sempre reescreve o service.json (ex.:
+ * servidor lançado por `opencode acp` com porta aleatória). Quando o arquivo
+ * está velho, descobrimos o servidor vivo varrendo /proc: pegamos a senha do
+ * environ do processo e a porta de escuta casando os inodes dos fds com
+ * /proc/net/tcp{,6}. Tudo local, sem dependências externas. */
+function listeningPortsOf(pid) {
+  const inodes = new Set();
+  try {
+    for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
+      const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
+      if (m) inodes.add(m[1]);
+    }
+  } catch {
+    return [];
+  }
+  if (!inodes.size) return [];
+  const ports = [];
+  for (const table of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let text;
+    try {
+      text = fs.readFileSync(table, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of text.split('\n').slice(1)) {
+      const f = line.trim().split(/\s+/);
+      if (f.length < 10 || f[3] !== '0A') continue; // 0A = LISTEN
+      if (inodes.has(f[9])) {
+        const port = parseInt(f[1].split(':')[1], 16);
+        if (port > 0) ports.push(port);
+      }
+    }
+  }
+  return ports;
+}
+
+function discoverOpenCodeServers() {
+  const found = [];
+  let pids;
+  try {
+    pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number);
+  } catch {
+    return found;
+  }
+  for (const pid of pids) {
+    if (pid === process.pid) continue;
+    let args;
+    try {
+      args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+    } catch {
+      continue; // processo de outro usuário ou já morto
+    }
+    if (!args.length) continue;
+    if (path.basename(args[0]) !== 'opencode' || !args.includes('serve')) continue;
+    let env = {};
+    try {
+      for (const kv of fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')) {
+        const eq = kv.indexOf('=');
+        if (eq > 0) env[kv.slice(0, eq)] = kv.slice(eq + 1);
+      }
+    } catch {
+      continue;
+    }
+    const password = env.OPENCODE_PASSWORD;
+    if (!password) continue;
+    const explicitUrl = env.OPENCODE_URL;
+    if (explicitUrl) {
+      found.push({ url: explicitUrl.replace(/\/+$/, ''), password, pid });
+      continue;
+    }
+    for (const port of listeningPortsOf(pid)) {
+      found.push({ url: `http://127.0.0.1:${port}`, password, pid });
+    }
+  }
+  return found;
+}
+
+// Servidor que respondeu por último: evita re-testar candidatos mortos a cada
+// polling do navegador. Se ele cair, o loop de candidatos se auto-recupera.
+let openCodeWorking = null; // { url, password, pid }
+
+function openCodeAttempts(service) {
+  const attempts = [];
+  const seen = new Set();
+  const push = (url, password, pid) => {
+    if (!url || !password) return;
+    url = String(url).replace(/\/+$/, '');
+    const key = `${url}|${password}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    attempts.push({ url, password, pid });
+  };
+  push(openCodeWorking?.url, openCodeWorking?.password, openCodeWorking?.pid);
+  if (service?.url && service?.password) push(service.url, service.password, service.pid);
+  for (const cand of discoverOpenCodeServers()) push(cand.url, cand.password, cand.pid);
+  return attempts;
+}
+
 // O endpoint de limites do OpenCode responde em ~180ms; cache curto evita
 // pagar isso a cada polling de 2s do navegador.
 const OPENCODE_USAGE_TTL_MS = 30_000;
@@ -259,30 +357,50 @@ async function collectOpenCode(now) {
   let service;
   try {
     service = JSON.parse(await fsp.readFile(OPENCODE_SERVICE, 'utf8'));
-  } catch (err) {
-    source.error = 'servico local nao encontrado';
-    return { source, sessions: [], limits: unavailableOpenCodeLimits('servico local nao encontrado', now) };
-  }
-  if (!service?.url || !service?.password) {
-    source.error = 'servico sem url/senha';
-    return { source, sessions: [], limits: unavailableOpenCodeLimits('servico sem credenciais', now) };
+  } catch {
+    service = null; // sem arquivo ainda: a descoberta em /proc cobre
   }
 
-  const auth = 'Basic ' + Buffer.from(`opencode:${service.password}`).toString('base64');
-  const headers = { Authorization: auth, Accept: 'application/json' };
-  const api = (p) => fetchJson(service.url + p, { headers });
-
+  let api = null;
+  let apiUrl = null;
   let listRes;
   let activeRes;
-  try {
-    [listRes, activeRes] = await Promise.all([api('/api/session'), api('/api/session/active')]);
-  } catch (err) {
+  const attempts = openCodeAttempts(service);
+  if (!attempts.length) {
+    source.error = 'nenhum servidor opencode ativo';
+    return {
+      source,
+      sessions: [],
+      limits: unavailableOpenCodeLimits('nenhum servidor opencode ativo', now),
+    };
+  }
+  const failures = [];
+  for (const cand of attempts) {
+    const auth = 'Basic ' + Buffer.from(`opencode:${cand.password}`).toString('base64');
+    const headers = { Authorization: auth, Accept: 'application/json' };
+    // Sonda com timeout curto: candidato pendurado nao pode travar o polling.
+    const probe = (p) => fetchJson(cand.url + p, { headers }, 900);
+    try {
+      [listRes, activeRes] = await Promise.all([probe('/api/session'), probe('/api/session/active')]);
+      api = (p) => fetchJson(cand.url + p, { headers });
+      apiUrl = cand.url;
+      if (openCodeWorking?.url !== cand.url) {
+        console.log(`[agents-panel] opencode: usando ${cand.url} (pid ${cand.pid || 'n/d'})`);
+      }
+      openCodeWorking = { url: cand.url, password: cand.password, pid: cand.pid };
+      break;
+    } catch (err) {
+      failures.push(`${cand.url} -> ${String(err?.message || err)}`);
+    }
+  }
+  if (!api) {
     source.error = 'API local fora do ar';
-    return { source, sessions: [], limits: unavailableOpenCodeLimits('API local fora do ar', now) };
+    console.warn(`[agents-panel] opencode: ${source.error} (${new Date(now).toISOString()}): ${failures.join('; ')}`);
+    return { source, sessions: [], limits: unavailableOpenCodeLimits(source.error, now) };
   }
   source.ok = true;
 
-  const usage = await getOpenCodeUsage(service.url, api, now);
+  const usage = await getOpenCodeUsage(apiUrl, api, now);
   const limits = unavailableOpenCodeLimits('limites indisponiveis', now);
   if (usage.ok) {
     try {
@@ -800,6 +918,216 @@ async function collectClaude(now) {
 
 let lastGood = null;
 
+/* ------------------------------------------------------------------ */
+/* Monitor do sistema (aba SISTEMA)                                    */
+/* ------------------------------------------------------------------ */
+
+/* Amostra anterior de /proc/stat: o uso de CPU e o delta entre duas
+ * leituras. Pede no minimo 500ms entre amostras para o percentual nao
+ * tremer quando duas requisicoes chegam em sequencia. */
+const CPU_MIN_INTERVAL_MS = 500;
+let cpuSample = null;
+let cpuUsageCache = { at: 0, overall: null, cores: [] };
+
+function parseCpuTimes(line) {
+  const fields = line.trim().split(/\s+/).slice(1).map(Number);
+  if (!fields.length || fields.some(Number.isNaN)) return null;
+  return { idle: (fields[3] || 0) + (fields[4] || 0), total: fields.reduce((a, b) => a + b, 0) };
+}
+
+function readCpuTimes() {
+  const lines = fs.readFileSync('/proc/stat', 'utf8').split('\n');
+  const overall = parseCpuTimes(lines[0] || '');
+  if (!overall) return null;
+  const cores = [];
+  for (const line of lines.slice(1)) {
+    if (!/^cpu\d+\s/.test(line)) break;
+    const times = parseCpuTimes(line);
+    if (times) cores.push(times);
+  }
+  return { overall, cores };
+}
+
+function cpuUsage(now) {
+  if (now - cpuUsageCache.at < CPU_MIN_INTERVAL_MS) {
+    return { overall: cpuUsageCache.overall, cores: cpuUsageCache.cores };
+  }
+  let sample;
+  try {
+    sample = readCpuTimes();
+  } catch {
+    sample = null;
+  }
+  if (!sample) {
+    cpuSample = null;
+    return { overall: null, cores: [] };
+  }
+  let overall = null;
+  const cores = sample.cores.map((core, i) => {
+    const prev = cpuSample && cpuSample.cores[i];
+    if (!prev) return null;
+    const dt = core.total - prev.total;
+    const di = core.idle - prev.idle;
+    if (dt <= 0) return null;
+    return Math.max(0, Math.min(100, (1 - di / dt) * 100));
+  });
+  if (cpuSample) {
+    const dt = sample.overall.total - cpuSample.overall.total;
+    const di = sample.overall.idle - cpuSample.overall.idle;
+    if (dt > 0) overall = Math.max(0, Math.min(100, (1 - di / dt) * 100));
+  }
+  cpuSample = sample;
+  cpuUsageCache = { at: now, overall, cores };
+  return { overall, cores };
+}
+
+function memoryUsage() {
+  try {
+    const info = {};
+    for (const line of fs.readFileSync('/proc/meminfo', 'utf8').split('\n')) {
+      const m = /^(\w+):\s+(\d+)\s*kB/.exec(line);
+      if (m) info[m[1]] = Number(m[2]) * 1024;
+    }
+    if (!info.MemTotal || info.MemAvailable == null) return null;
+    const used = Math.max(0, info.MemTotal - info.MemAvailable);
+    const out = {
+      totalBytes: info.MemTotal,
+      usedBytes: used,
+      usedPercent: (used / info.MemTotal) * 100,
+    };
+    if (info.SwapTotal > 0) {
+      out.swapTotalBytes = info.SwapTotal;
+      out.swapUsedBytes = Math.max(0, info.SwapTotal - (info.SwapFree || 0));
+      out.swapUsedPercent = (out.swapUsedBytes / info.SwapTotal) * 100;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function loadAverage() {
+  try {
+    const f = fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/);
+    return [Number(f[0]), Number(f[1]), Number(f[2])].map((n) => (Number.isFinite(n) ? n : null));
+  } catch {
+    return null;
+  }
+}
+
+/* Temperaturas: primeiro /sys/class/hwmon; sem hwmon, tenta
+ * /sys/class/thermal/thermal_zone* (ex.: Raspberry Pi). Chips de CPU
+ * (coretemp, k10temp...) viram uma unica leitura "CPU" (package se houver,
+ * senao o nucleo mais quente); os outros chips reportam sensor por sensor. */
+function tempKind(chip) {
+  const s = chip.toLowerCase();
+  if (/coretemp|k10temp|zenpower|cpu/.test(s)) return 'cpu';
+  if (/nvme|ssd|nvme0n1/.test(s)) return 'nvme';
+  if (/gpu/.test(s)) return 'gpu';
+  if (/acpitz|board|pch/.test(s)) return 'board';
+  return 'other';
+}
+
+function readCelsius(text) {
+  const raw = Number(String(text).trim());
+  return Number.isFinite(raw) ? raw / 1000 : null;
+}
+
+async function readHwmonTemps() {
+  let chips;
+  try {
+    chips = (await fsp.readdir('/sys/class/hwmon')).filter((d) => /^hwmon\d+$/.test(d)).sort();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const chip of chips) {
+    const dir = `/sys/class/hwmon/${chip}`;
+    let name = '';
+    try {
+      name = (await fsp.readFile(`${dir}/name`, 'utf8')).trim();
+    } catch {
+      continue;
+    }
+    const files = await fsp.readdir(dir).catch(() => []);
+    const entries = [];
+    for (const file of files.filter((f) => /^temp\d+_input$/.test(f))) {
+      const celsius = readCelsius(await fsp.readFile(`${dir}/${file}`, 'utf8').catch(() => ''));
+      if (celsius == null) continue;
+      const base = file.replace(/_input$/, '');
+      let label = '';
+      try {
+        label = (await fsp.readFile(`${dir}/${base}_label`, 'utf8')).trim();
+      } catch {
+        /* sensor sem label */
+      }
+      entries.push({ label, celsius });
+    }
+    if (!entries.length) continue;
+    const kind = tempKind(name);
+    if (kind === 'cpu') {
+      const pkg = entries.find((e) => /package|tdie|tctl/i.test(e.label));
+      const max = Math.max(...entries.map((e) => e.celsius));
+      out.push({ chip: name, label: 'CPU', kind, celsius: pkg ? pkg.celsius : max });
+    } else {
+      const pretty = kind === 'nvme' ? 'NVMe' : name.toUpperCase();
+      entries.forEach((e, i) => {
+        out.push({
+          chip: name,
+          label: e.label || pretty,
+          kind,
+          celsius: e.celsius,
+        });
+        if (i > 0) out[out.length - 1].label = `${pretty} ${i + 1}`;
+      });
+    }
+  }
+  return out;
+}
+
+async function readThermalZoneTemps() {
+  let zones;
+  try {
+    zones = (await fsp.readdir('/sys/class/thermal'))
+      .filter((d) => /^thermal_zone\d+$/.test(d))
+      .sort();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const zone of zones) {
+    const type = (
+      await fsp.readFile(`/sys/class/thermal/${zone}/type`, 'utf8').catch(() => zone)
+    ).trim();
+    const celsius = readCelsius(
+      await fsp.readFile(`/sys/class/thermal/${zone}/temp`, 'utf8').catch(() => '')
+    );
+    if (celsius == null) continue;
+    out.push({ chip: type, label: type, kind: tempKind(type), celsius });
+  }
+  return out;
+}
+
+async function collectSys(now) {
+  const cpu = cpuUsage(now);
+  let temps;
+  try {
+    temps = await readHwmonTemps();
+    if (!temps.length) temps = await readThermalZoneTemps();
+  } catch {
+    temps = [];
+  }
+  return {
+    ok: true,
+    generatedAt: now,
+    host: os.hostname(),
+    cpu: { usagePercent: cpu.overall, coresPercent: cpu.cores, coreCount: cpu.cores.length },
+    memory: memoryUsage(),
+    temps,
+    load: loadAverage(),
+  };
+}
+
 async function buildState() {
   const now = Date.now();
   const [oc, cl] = await Promise.all([
@@ -900,6 +1228,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/state') {
       const state = await buildState();
       sendJson(res, 200, state);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/sys') {
+      const sys = await collectSys(Date.now());
+      sendJson(res, 200, sys);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/favicon.svg') {
