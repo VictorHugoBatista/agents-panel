@@ -762,7 +762,12 @@ async function readClaudeSubagents(sessionId, transcriptFile, now) {
       /* ignora */
     }
   }
-  children.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  // Quem ainda trabalha vem primeiro; dentro de cada grupo, o mais recente.
+  children.sort((a, b) => {
+    if (a.state !== 'working' && b.state === 'working') return 1;
+    if (a.state === 'working' && b.state !== 'working') return -1;
+    return (b.startedAt || 0) - (a.startedAt || 0);
+  });
   return children;
 }
 

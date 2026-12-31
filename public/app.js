@@ -322,12 +322,16 @@
         <span class="child-title">${esc(c.title)}</span>
         ${c.model ? `<span class="child-model">${esc(c.model)}</span>` : ''}
         <span class="child-state">${label}</span>
-        <span
-          class="child-timer timer"
-          data-start="${Number(c.startedAt) || 0}"
-          data-completed="${Number(c.completedAt) || ''}"
-          data-state="${esc(c.state)}"
-        >--</span>
+        ${
+          c.startedAt
+            ? `<span
+              class="child-timer timer"
+              data-start="${Number(c.startedAt) || 0}"
+              data-completed="${Number(c.completedAt) || ''}"
+              data-state="${esc(c.state)}"
+            >--</span>`
+            : ''
+        }
       </div>`;
   }
 
