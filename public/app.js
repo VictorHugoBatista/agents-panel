@@ -555,7 +555,7 @@
   function tempLabel(t) {
     const chip = String(t.chip || '').toLowerCase();
     if (t.kind === 'cpu') return 'CPU';
-    if (t.kind === 'nvme') return 'NVMe';
+    if (t.kind === 'nvme') return /s\d+/i.test(t.label || '') ? `NVMe ${t.label}` : 'NVMe';
     if (t.kind === 'board') return 'PLACA';
     if (t.kind === 'gpu') return 'GPU';
     if (/iwl|wifi|wlan/.test(chip)) return 'WIFI';
@@ -640,6 +640,7 @@
   }
 
   let fetchingSys = false;
+  let sysTimer = null;
   async function fetchSys() {
     if (activeTab !== 'sys' || fetchingSys) return;
     fetchingSys = true;
@@ -651,7 +652,8 @@
       el.sysMeta.textContent = 'LINK COM O SERVIDOR PERDIDO — TENTANDO RECONECTAR';
     } finally {
       fetchingSys = false;
-      setTimeout(fetchSys, 2000);
+      clearTimeout(sysTimer);
+      sysTimer = setTimeout(fetchSys, 2000);
     }
   }
 
