@@ -89,6 +89,9 @@
     sysSwapPct: $('sys-swap-pct'),
     sysTemps: $('sys-temps'),
     sysMeta: $('sys-meta'),
+    chartUse: $('chart-use'),
+    chartTemp: $('chart-temp'),
+    chartTempLegend: $('chart-temp-legend'),
   };
 
   /* ------------------------------------------------------------------ */
@@ -526,7 +529,10 @@
     } catch {
       /* sem persistencia */
     }
-    if (name === 'sys') fetchSys();
+    if (name === 'sys') {
+      fetchSys();
+      requestAnimationFrame(drawSysCharts);
+    }
     // o letreiro pode ter ficado invisivel e volta com retangulo valido
     requestAnimationFrame(fitBanner);
   }
@@ -555,7 +561,7 @@
   function tempLabel(t) {
     const chip = String(t.chip || '').toLowerCase();
     if (t.kind === 'cpu') return 'CPU';
-    if (t.kind === 'nvme') return /s\d+/i.test(t.label || '') ? `NVMe ${t.label}` : 'NVMe';
+    if (t.kind === 'nvme') return /^nvme \d+$/i.test(t.label || '') ? t.label.toUpperCase() : 'NVMe';
     if (t.kind === 'board') return 'PLACA';
     if (t.kind === 'gpu') return 'GPU';
     if (/iwl|wifi|wlan/.test(chip)) return 'WIFI';
@@ -637,6 +643,227 @@
     el.sysMeta.textContent = `carga ${load ? load.map((n) => n.toFixed(2)).join(' · ') : '--'} // ${
       data.host || 'local'
     } // leitura ${time}`;
+
+    recordSample(data) && drawSysCharts();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Gráficos da última hora (só na memória da página)                   */
+  /* ------------------------------------------------------------------ */
+
+  const SAMPLE_MS = 120 * 1000;
+  const HISTORY_MS = 60 * 60 * 1000;
+  const TEMP_COLORS = ['#00f0ff', '#ff2bd6', '#52ffb8', '#ffb000', '#ff5c1a', '#ff3b5c', '#8bfbff', '#e9fdff'];
+  const chartColors = () =>
+    document.documentElement.dataset.theme === 'light'
+      ? { grid: 'rgba(90, 118, 132, 0.45)', label: '#335666' }
+      : { grid: 'rgba(115, 151, 170, 0.32)', label: 'rgba(159, 198, 214, 0.9)' };
+
+  const sysHistory = [];
+  let lastSampleAt = 0;
+  let sampling = false;
+
+  function recordSample(data) {
+    const now = Date.now();
+    if (now - lastSampleAt < SAMPLE_MS / 2) return false; // o poll de 2s da aba nao duplica amostra
+    lastSampleAt = now;
+    const cpu = data.cpu || {};
+    const mem = data.memory || {};
+    sysHistory.push({
+      t: now,
+      cpu: Number.isFinite(cpu.usagePercent) ? cpu.usagePercent : null,
+      mem: mem && Number.isFinite(mem.usedPercent) ? mem.usedPercent : null,
+      temps: (Array.isArray(data.temps) ? data.temps : []).map((t) => ({
+        label: tempLabel(t),
+        c: t.celsius,
+      })),
+    });
+    while (sysHistory.length && sysHistory[0].t < now - HISTORY_MS) sysHistory.shift();
+    return true;
+  }
+
+  async function sampleSys() {
+    if (sampling) return;
+    sampling = true;
+    try {
+      const res = await fetch('/api/sys', { cache: 'no-store' });
+      if (res.ok) {
+        recordSample(await res.json());
+        drawSysCharts();
+      }
+    } catch {
+      /* sem amostra agora; a proxima tentativa vem no proximo ciclo */
+    } finally {
+      sampling = false;
+    }
+  }
+  setInterval(sampleSys, SAMPLE_MS);
+  sampleSys();
+
+  function setupCanvas(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth;
+    const cssH = canvas.clientHeight;
+    if (!cssW || !cssH) return null;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    return { ctx, w: cssW, h: cssH };
+  }
+
+  function chartFrame(ctx, w, h, padL, padR, padT, padB, start, now) {
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+    const x = (t) => padL + ((t - start) / Math.max(1, now - start)) * pw;
+    const colors = chartColors();
+    ctx.strokeStyle = colors.grid;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = colors.label;
+    ctx.font = '9px ui-monospace, monospace';
+    return { pw, ph, x };
+  }
+
+  function timeLabels(ctx, h, padL, pw, ageStartMin) {
+    const fmt = (min) => (min < 1 ? 'agora' : `-${Math.round(min)}min`);
+    ctx.fillStyle = chartColors().label;
+    ctx.textAlign = 'center';
+    ctx.fillText(fmt(ageStartMin), padL, h - 5);
+    ctx.fillText(fmt(ageStartMin / 2), padL + pw / 2, h - 5);
+    ctx.fillText('agora', padL + pw, h - 5);
+  }
+
+  function drawSysCharts() {
+    if (activeTab !== 'sys') return;
+    drawUseChart();
+    drawTempChart();
+  }
+
+  function drawUseChart() {
+    const setup = setupCanvas(el.chartUse);
+    if (!setup) return;
+    const { ctx, w, h } = setup;
+    const padL = 34;
+    const padR = 8;
+    const padT = 10;
+    const padB = 18;
+    const now = Date.now();
+    const oldest = sysHistory.length ? sysHistory[0].t : now - SAMPLE_MS;
+    const start = now - oldest >= HISTORY_MS ? now - HISTORY_MS : oldest;
+    const { pw, ph, x } = chartFrame(ctx, w, h, padL, padR, padT, padB, start, now);
+    const y = (pct) => padT + (1 - Math.max(0, Math.min(100, pct)) / 100) * ph;
+
+    for (const pct of [0, 25, 50, 75, 100]) {
+      const yy = Math.round(y(pct)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, yy);
+      ctx.lineTo(w - padR, yy);
+      ctx.stroke();
+      ctx.textAlign = 'right';
+      ctx.fillText(`${pct}`, padL - 4, yy + 3);
+    }
+    timeLabels(ctx, h, padL, pw, (now - start) / 60000);
+
+    for (const { color, get } of [
+      { color: '#00f0ff', get: (s) => s.cpu },
+      { color: '#ff2bd6', get: (s) => s.mem },
+    ]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let pen = false;
+      for (const s of sysHistory) {
+        const v = get(s);
+        if (v == null) {
+          pen = false;
+          continue;
+        }
+        if (!pen) {
+          ctx.moveTo(x(s.t), y(v));
+          pen = true;
+        } else {
+          ctx.lineTo(x(s.t), y(v));
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
+  function drawTempChart() {
+    const setup = setupCanvas(el.chartTemp);
+    if (!setup) return;
+    const { ctx, w, h } = setup;
+    const padL = 34;
+    const padR = 8;
+    const padT = 10;
+    const padB = 18;
+    const now = Date.now();
+    const oldest = sysHistory.length ? sysHistory[0].t : now - SAMPLE_MS;
+    const start = now - oldest >= HISTORY_MS ? now - HISTORY_MS : oldest;
+    const { pw, ph, x } = chartFrame(ctx, w, h, padL, padR, padT, padB, start, now);
+
+    // series na ordem em que os sensores apareceram; cor fixa por posicao
+    const series = [];
+    const seen = new Set();
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const s of sysHistory) {
+      for (const t of s.temps || []) {
+        if (!seen.has(t.label)) {
+          seen.add(t.label);
+          series.push({ label: t.label, color: TEMP_COLORS[series.length % TEMP_COLORS.length] });
+        }
+        if (Number.isFinite(t.c)) {
+          lo = Math.min(lo, t.c);
+          hi = Math.max(hi, t.c);
+        }
+      }
+    }
+    if (!Number.isFinite(lo)) {
+      lo = 40;
+      hi = 80;
+    }
+    lo = Math.max(0, Math.floor((lo - 5) / 10) * 10);
+    hi = Math.min(125, Math.ceil((hi + 5) / 10) * 10);
+    el.chartTempLegend.innerHTML = series
+      .map((s) => `<span><i style="background:${s.color}"></i>${esc(s.label)}</span>`)
+      .join('');
+
+    const y = (c) => padT + (1 - (c - lo) / (hi - lo)) * ph;
+    for (let i = 0; i <= 4; i += 1) {
+      const v = lo + ((hi - lo) * i) / 4;
+      const yy = Math.round(y(v)) + 0.5;
+      ctx.strokeStyle = chartColors().grid;
+      ctx.beginPath();
+      ctx.moveTo(padL, yy);
+      ctx.lineTo(w - padR, yy);
+      ctx.stroke();
+      ctx.fillStyle = chartColors().label;
+      ctx.textAlign = 'right';
+      ctx.fillText(`${Math.round(v)}°`, padL - 4, yy + 3);
+    }
+    timeLabels(ctx, h, padL, pw, (now - start) / 60000);
+
+    for (const s of series) {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let pen = false;
+      for (const sample of sysHistory) {
+        const point = (sample.temps || []).find((t) => t.label === s.label);
+        if (!point || !Number.isFinite(point.c)) {
+          pen = false;
+          continue;
+        }
+        if (!pen) {
+          ctx.moveTo(x(sample.t), y(point.c));
+          pen = true;
+        } else {
+          ctx.lineTo(x(sample.t), y(point.c));
+        }
+      }
+      ctx.stroke();
+    }
   }
 
   let fetchingSys = false;
@@ -763,11 +990,13 @@
   } else {
     window.addEventListener('resize', fitBanner);
   }
+  window.addEventListener('resize', () => drawSysCharts());
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       // força atualização imediata ao voltar para a aba
       if (!fetching) setTimeout(fetchState, 0);
+      sampleSys(); // amostra fresca: timers ficam throttled com a pagina em fundo
     }
   });
 

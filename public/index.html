@@ -144,6 +144,27 @@
           </div>
         </div>
       </div>
+      <div class="sys-charts">
+        <div class="sys-card sys-chart-card">
+          <div class="sys-card-head">
+            <span class="sys-source">USO · ÚLTIMA HORA</span>
+            <span class="sys-chart-legend">
+              <span><i style="background:#00f0ff"></i>CPU</span>
+              <span><i style="background:#ff2bd6"></i>MEM</span>
+            </span>
+          </div>
+          <canvas id="chart-use" height="150"></canvas>
+        </div>
+
+        <div class="sys-card sys-chart-card">
+          <div class="sys-card-head">
+            <span class="sys-source">TEMPERATURAS · ÚLTIMA HORA</span>
+            <span class="sys-chart-legend" id="chart-temp-legend"></span>
+          </div>
+          <canvas id="chart-temp" height="150"></canvas>
+        </div>
+      </div>
+
       <div class="sys-meta" id="sys-meta">coletando telemetria do host…</div>
     </section>
   </main>
