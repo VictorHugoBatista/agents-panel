@@ -1409,7 +1409,8 @@ body[data-state="waiting"] .signal i {
   color: var(--dim);
 }
 
-.empty .cursor {
+.empty .cursor,
+.docker-empty .cursor {
   margin-left: 4px;
   color: var(--cyan);
   animation: cursor-blink 1s steps(1) infinite;
@@ -2366,6 +2367,245 @@ html[data-theme="light"] .offline-bar {
 }
 
 /* --------------------------------------------------------------------------
+   Containeres docker
+   -------------------------------------------------------------------------- */
+
+.docker {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: relative;
+  z-index: 2;
+}
+
+.docker .d-mem-track i[data-lvl="idle"] { background: var(--dim); }
+.docker .d-mem-track i[data-lvl="ok"] { background: var(--cyan); }
+.docker .d-mem-track i[data-lvl="warn"] { background: var(--amber); }
+.docker .d-mem-track i[data-lvl="danger"] { background: #ff6a3d; }
+.docker .d-mem-track i[data-lvl="critical"] { background: var(--red); }
+
+.docker-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.docker-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text);
+}
+
+.docker-title .count {
+  font-size: 0.62rem;
+  color: var(--muted);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
+  padding: 1px 7px;
+}
+
+.docker-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.docker-sum-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid rgba(var(--accent-rgb), 0.2);
+  background: rgba(var(--accent-rgb), 0.04);
+  clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 5px 100%, 0 calc(100% - 5px));
+}
+
+.docker-sum-chip b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.docker-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.docker-row {
+  display: grid;
+  grid-template-columns: 10px minmax(180px, 1.4fr) minmax(90px, 0.9fr) 62px minmax(120px, 1fr) 64px minmax(120px, 0.8fr) 150px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 0.68rem;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(var(--accent-rgb), 0.1);
+  background: linear-gradient(180deg, rgba(6, 13, 22, 0.55), rgba(4, 9, 16, 0.4));
+}
+
+.docker-row:hover {
+  border-color: rgba(var(--accent-rgb), 0.4);
+  background: rgba(var(--accent-rgb), 0.06);
+}
+
+.docker-row .d-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.docker-row.running .d-dot {
+  background: var(--cyan);
+  box-shadow: 0 0 8px rgba(0, 240, 255, 0.8);
+}
+
+.docker-row.paused .d-dot,
+.docker-row.restarting .d-dot {
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(255, 176, 0, 0.7);
+}
+
+.docker-row.dead .d-dot {
+  background: var(--red);
+  box-shadow: 0 0 8px rgba(255, 59, 92, 0.7);
+}
+
+.docker-row .d-name {
+  color: var(--text);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.docker-row .d-image {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.d-state-chip {
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-align: center;
+  padding: 2px 4px;
+  border: 1px solid rgba(var(--accent-rgb), 0.2);
+  color: var(--muted);
+}
+
+.d-state-chip.st-running {
+  color: var(--cyan);
+  border-color: rgba(0, 240, 255, 0.45);
+  text-shadow: 0 0 8px rgba(0, 240, 255, 0.5);
+}
+
+.d-state-chip.st-exited,
+.d-state-chip.st-created {
+  color: var(--dim);
+}
+
+.d-state-chip.st-paused,
+.d-state-chip.st-restarting {
+  color: var(--amber);
+  border-color: rgba(255, 176, 0, 0.4);
+}
+
+.d-state-chip.st-dead {
+  color: var(--red);
+  border-color: rgba(255, 59, 92, 0.45);
+}
+
+.docker-row .d-status {
+  color: var(--muted);
+  font-size: 0.62rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.d-mem-track {
+  display: block;
+  height: 8px;
+  background: rgba(var(--accent-rgb), 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.18);
+  overflow: hidden;
+}
+
+.d-mem-track i {
+  display: block;
+  height: 100%;
+  width: 0;
+  transition: width 0.6s ease, background 0.4s ease;
+}
+
+.docker-row .d-mem {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.docker-row.exited .d-mem,
+.docker-row.created .d-mem {
+  color: var(--dim);
+}
+
+.docker-row .d-disk {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+.docker-empty {
+  border: 1px dashed rgba(var(--accent-rgb), 0.25);
+  padding: 26px 20px;
+}
+
+.docker-empty .empty-line {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: var(--text);
+}
+
+.docker-empty .warn { color: var(--amber); }
+
+.docker-meta {
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  text-transform: uppercase;
+  padding: 0 2px 4px;
+}
+
+@media (max-width: 1100px) {
+  .docker-row {
+    grid-template-columns: 10px minmax(160px, 1.4fr) 62px 70px 1fr 130px;
+  }
+  .docker-row .d-image,
+  .docker-row .d-status {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
    Monitor do sistema
    -------------------------------------------------------------------------- */
 
@@ -2700,5 +2940,31 @@ html[data-theme="light"] .sys-empty-note {
 }
 
 html[data-theme="light"] .sys-meta {
+  color: #466574;
+}
+
+html[data-theme="light"] .docker-row {
+  border-color: rgba(var(--accent-rgb), 0.18);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(244, 250, 252, 0.6));
+}
+
+html[data-theme="light"] .docker-row:hover {
+  border-color: rgba(var(--accent-rgb), 0.5);
+  background: rgba(var(--accent-rgb), 0.07);
+}
+
+html[data-theme="light"] .docker-row .d-dot {
+  background: #90a4ae;
+}
+
+html[data-theme="light"] .d-mem-track {
+  background: rgba(var(--accent-rgb), 0.1);
+}
+
+html[data-theme="light"] .docker-empty {
+  border-color: rgba(var(--accent-rgb), 0.3);
+}
+
+html[data-theme="light"] .docker-meta {
   color: #466574;
 }

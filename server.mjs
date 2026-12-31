@@ -5,6 +5,7 @@
  * Servidor local sem dependencias externas.
  */
 import http from 'node:http';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -1256,6 +1257,180 @@ async function buildState() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Docker (aba CONTAINERS)                                             */
+/* ------------------------------------------------------------------ */
+
+/* Somente visualizacao: listamos containeres com tamanho em disco
+ * (`docker ps -a --size`) e uso de memoria/CPU (`docker stats --no-stream`).
+ * Nenhum comando altera estado. Se o docker nao existir, o daemon estiver
+ * fora do ar ou a socket nao for acessivel, devolvemos um payload com
+ * ok:false e mensagem — o painel continua de pe. */
+
+function dockerRun(args, timeoutMs = 10_000) {
+  return new Promise((resolve) => {
+    execFile(
+      'docker',
+      args,
+      { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
+      }
+    );
+  });
+}
+
+function dockerErrorMessage(err, stderr) {
+  if (!err) return null;
+  if (err.code === 'ENOENT') return 'docker não instalado neste host';
+  if (err.killed || err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM') return 'docker demorou demais para responder';
+  if (err.code === 'EACCES') return 'sem permissão para executar o docker';
+  const text = `${stderr} ${err.message || ''}`;
+  if (
+    /failed to connect to the docker api|cannot connect to the docker daemon|is the docker daemon running/i.test(
+      text
+    )
+  ) {
+    return 'daemon do docker fora do ar';
+  }
+  if (/permission denied while trying to connect|permission denied.*docker\.sock/i.test(text)) {
+    return 'sem permissão para acessar o docker';
+  }
+  return 'falha ao consultar o docker';
+}
+
+function parseJsonLines(text) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      out.push(JSON.parse(t));
+    } catch {
+      /* ignora linha malformada */
+    }
+  }
+  return out;
+}
+
+/* "4.1kB (virtual 372MB)" -> { rw: "4.1kB", rootFs: "372MB" } */
+function splitContainerSize(size) {
+  const m = /^\s*([^\s]+)\s*(?:\(virtual\s+(.+)\))?\s*$/.exec(String(size || ''));
+  if (!m) return { rw: '', rootFs: '' };
+  return { rw: m[1] || '', rootFs: m[2] || '' };
+}
+
+function splitMemUsage(memUsage) {
+  const parts = String(memUsage || '').split('/');
+  return {
+    memUsed: (parts[0] || '').trim(),
+    memLimit: (parts[1] || '').trim(),
+  };
+}
+
+/* As tres coletas correm em paralelo. `docker stats --no-stream` e o mais
+ * caro (1-2s); cache curto evita martelar o daemon com o polling da pagina. */
+const DOCKER_CACHE_TTL_MS = 5000;
+let dockerCache = { at: 0, payload: null, inflight: null };
+
+async function collectDocker(now) {
+  const cache = dockerCache;
+  if (cache.payload && now - cache.at < DOCKER_CACHE_TTL_MS) return cache.payload;
+  if (cache.inflight) return cache.inflight;
+
+  const job = (async () => {
+    const [ps, stats, df] = await Promise.all([
+      dockerRun(['ps', '-a', '--size', '--format', '{{json .}}']),
+      dockerRun(['stats', '--no-stream', '--format', '{{json .}}']),
+      dockerRun(['system', 'df', '--format', '{{json .}}']),
+    ]);
+
+    // Sem a lista de containeres nao ha o que mostrar. As outras coletas
+    // falham de forma degradada: daemon ocupado pode perder o stats (uma
+    // rodada) sem justificar derrubar a aba inteira.
+    if (ps.err) {
+      return {
+        ok: false,
+        error: dockerErrorMessage(ps.err, ps.stderr),
+        generatedAt: now,
+        summary: null,
+        containers: [],
+      };
+    }
+
+    const statsByName = new Map();
+    for (const s of parseJsonLines(stats.stdout)) {
+      if (s?.Name) statsByName.set(s.Name, s);
+    }
+
+    const summary = {};
+    if (!df.err) {
+      for (const row of parseJsonLines(df.stdout)) {
+        if (row?.Type) summary[row.Type] = { size: row.Size || '', count: row.TotalCount ?? null };
+      }
+    }
+
+    const containers = parseJsonLines(ps.stdout)
+      .map((c) => {
+        const name = c?.Names || '';
+        const st = statsByName.get(name) || {};
+        const size = splitContainerSize(c?.Size);
+        const mem = splitMemUsage(st.MemUsage);
+        return {
+          id: c?.ID || '',
+          name,
+          image: c?.Image || '',
+          state: c?.State || 'unknown',
+          status: c?.Status || '',
+          health: c?.HealthStatus && c.HealthStatus !== '' ? c.HealthStatus : null,
+          createdAt: c?.CreatedAt || '',
+          ports: c?.Ports || '',
+          project: (c?.Labels || '').match(/com\.docker\.compose\.project=([^,\s]+)/)?.[1] || '',
+          service: (c?.Labels || '').match(/com\.docker\.compose\.service=([^,\s]+)/)?.[1] || '',
+          sizeRw: size.rw,
+          sizeRootFs: size.rootFs,
+          cpuPerc: st.CPUPerc || null,
+          memUsed: mem.memUsed,
+          memLimit: mem.memLimit,
+          memPerc: st.MemPerc || null,
+          pids: st.PIDs || null,
+        };
+      })
+      .sort((a, b) => {
+        const running = (s) => (s.state === 'running' ? 0 : s.state === 'paused' || s.state === 'restarting' ? 1 : 2);
+        const d = running(a) - running(b);
+        if (d !== 0) return d;
+        return a.name.localeCompare(b.name);
+      });
+
+    return {
+      ok: true,
+      error: null,
+      generatedAt: now,
+      summary: df.err ? null : summary,
+      containers,
+    };
+  })();
+
+  dockerCache.inflight = job;
+  try {
+    const payload = await job;
+    dockerCache = { at: Date.now(), payload, inflight: null };
+    return payload;
+  } catch (err) {
+    // nem deveria acontecer: o job nunca lanca, mas se lancar o painel nao quebra
+    const payload = {
+      ok: false,
+      error: String(err?.message || err),
+      generatedAt: now,
+      summary: null,
+      containers: [],
+    };
+    dockerCache = { at: Date.now(), payload, inflight: null };
+    return payload;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* HTTP                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1316,6 +1491,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/sys') {
       const sys = await collectSys(Date.now());
       sendJson(res, 200, sys);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/docker') {
+      const docker = await collectDocker(Date.now());
+      sendJson(res, 200, docker);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/favicon.svg') {
