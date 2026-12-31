@@ -1268,9 +1268,14 @@ async function buildState() {
 
 function dockerRun(args, timeoutMs = 10_000) {
   return new Promise((resolve) => {
-    execFile('docker', args, { timeout: timeoutMs }, (err, stdout, stderr) => {
-      resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
-    });
+    execFile(
+      'docker',
+      args,
+      { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
+      }
+    );
   });
 }
 
@@ -1339,11 +1344,13 @@ async function collectDocker(now) {
       dockerRun(['system', 'df', '--format', '{{json .}}']),
     ]);
 
-    const primary = ps.err ? ps : stats.err ? stats : null;
-    if (primary) {
+    // Sem a lista de containeres nao ha o que mostrar. As outras coletas
+    // falham de forma degradada: daemon ocupado pode perder o stats (uma
+    // rodada) sem justificar derrubar a aba inteira.
+    if (ps.err) {
       return {
         ok: false,
-        error: dockerErrorMessage(primary.err, primary.stderr),
+        error: dockerErrorMessage(ps.err, ps.stderr),
         generatedAt: now,
         summary: null,
         containers: [],
@@ -1356,8 +1363,10 @@ async function collectDocker(now) {
     }
 
     const summary = {};
-    for (const row of parseJsonLines(df.stdout)) {
-      if (row?.Type) summary[row.Type] = { size: row.Size || '', count: row.TotalCount ?? null };
+    if (!df.err) {
+      for (const row of parseJsonLines(df.stdout)) {
+        if (row?.Type) summary[row.Type] = { size: row.Size || '', count: row.TotalCount ?? null };
+      }
     }
 
     const containers = parseJsonLines(ps.stdout)
@@ -1397,7 +1406,7 @@ async function collectDocker(now) {
       ok: true,
       error: null,
       generatedAt: now,
-      summary,
+      summary: df.err ? null : summary,
       containers,
     };
   })();

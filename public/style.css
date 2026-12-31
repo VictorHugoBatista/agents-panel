@@ -1409,7 +1409,8 @@ body[data-state="waiting"] .signal i {
   color: var(--dim);
 }
 
-.empty .cursor {
+.empty .cursor,
+.docker-empty .cursor {
   margin-left: 4px;
   color: var(--cyan);
   animation: cursor-blink 1s steps(1) infinite;

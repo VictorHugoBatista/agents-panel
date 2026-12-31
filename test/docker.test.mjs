@@ -93,29 +93,32 @@ test('/api/docker responde JSON com formato estavel', async () => {
   }
 });
 
-test('/api/docker com Host externo e recusado com 403', async () => {
-  const res = await request('/api/docker');
-  // sanity da porta correta; o 403 de verdade precisa de outro host
-  assert.equal(res.status, 200);
-  const req = http.request(
-    {
-      hostname: '127.0.0.1',
-      port,
-      path: '/api/docker',
-      method: 'GET',
-      headers: { Host: 'attacker.example' },
-    },
-    (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        assert.equal(res.statusCode, 403);
-        const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        assert.equal(json.error, 'host nao permitido');
-      });
-    }
-  );
-  req.on('error', assert.fail);
-  req.end();
-  await new Promise((r) => setTimeout(r, 100));
+test('/api/docker com Host externo e recusado com 403', () => {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/docker',
+        method: 'GET',
+        headers: { Host: 'attacker.example' },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            assert.equal(res.statusCode, 403);
+            const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            assert.equal(json.error, 'host nao permitido');
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
 });

@@ -1004,18 +1004,18 @@
     return JSON.stringify([data.ok, data.error, data.containers, data.summary]);
   }
 
-  let dockerSignature_ = '';
+  let dockerSig = '';
   let dockerLastData = null;
 
   function renderDocker(data) {
     dockerLastData = data;
     const containers = Array.isArray(data.containers) ? data.containers : [];
-    const running = containers.filter((c) => c.state === 'running').length;
 
     if (!data.ok) {
       el.dockerRows.innerHTML = '';
       el.dockerSummary.innerHTML = '';
-      dockerSignature_ = dockerSignature(data);
+      dockerSig = dockerSignature(data);
+      el.dockerCount.textContent = '00';
       el.dockerEmpty.hidden = false;
       el.dockerEmptyMsg.textContent = data.error || 'sem leitura';
       el.dockerMeta.textContent = 'docker indisponível // o restante do painel segue funcionando';
@@ -1023,8 +1023,8 @@
     }
 
     const sig = dockerSignature(data);
-    if (sig === dockerSignature_ && el.dockerRows.childElementCount) return;
-    dockerSignature_ = sig;
+    if (sig === dockerSig && el.dockerRows.childElementCount) return;
+    dockerSig = sig;
 
     el.dockerEmpty.hidden = true;
     const s = data.summary && typeof data.summary === 'object' ? data.summary : {};
