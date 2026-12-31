@@ -62,6 +62,12 @@ uso de memória e swap (`/proc/meminfo`), load average e temperaturas de
 Sem hwmon nem thermal_zone — caso comum em guests de VM — a seção de
 temperaturas mostra "nenhum sensor encontrado" e o resto segue funcionando.
 
+Dois gráficos acompanham a aba: uso (CPU e memória, escala 0–100%) e
+temperaturas (uma linha por sensor). Eles cobrem a última hora, com uma
+amostra a cada 2 minutos coletada pela página aberta, e ficam apenas na
+memória do navegador — recarregar zera o histórico e nada é gravado em
+disco ou no servidor; amostras com mais de 1 hora são descartadas.
+
 ## Rodar sem systemd
 
 ```
