@@ -2266,9 +2266,9 @@ html[data-theme="light"] .offline-bar {
 .sys-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 18px 20px;
   border: 1px solid rgba(var(--accent-rgb), 0.17);
   background: linear-gradient(180deg, rgba(6, 13, 22, 0.78), rgba(4, 9, 16, 0.6));
   box-shadow: inset 0 0 28px rgba(var(--accent-rgb), 0.03);
@@ -2280,11 +2280,11 @@ html[data-theme="light"] .offline-bar {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  min-height: 14px;
+  min-height: 16px;
 }
 
 .sys-source {
-  font-size: 0.63rem;
+  font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--cyan);
@@ -2303,7 +2303,7 @@ html[data-theme="light"] .offline-bar {
 }
 
 .sys-note {
-  font-size: 0.6rem;
+  font-size: 0.66rem;
   letter-spacing: 0.06em;
   color: var(--muted);
   white-space: nowrap;
@@ -2312,7 +2312,7 @@ html[data-theme="light"] .offline-bar {
 }
 
 .sys-big {
-  font-size: 2.3rem;
+  font-size: 3.2rem;
   font-weight: 700;
   line-height: 1;
   letter-spacing: 0.06em;
@@ -2322,7 +2322,7 @@ html[data-theme="light"] .offline-bar {
 }
 
 .sys-track {
-  height: 8px;
+  height: 11px;
   background: rgba(var(--accent-rgb), 0.12);
   border: 1px solid rgba(var(--accent-rgb), 0.18);
   overflow: hidden;
@@ -2342,13 +2342,13 @@ html[data-theme="light"] .offline-bar {
   align-items: flex-end;
   gap: 4px;
   flex-wrap: wrap;
-  min-height: 30px;
+  min-height: 48px;
   margin-top: auto;
 }
 
 .core-track {
-  width: 12px;
-  height: 30px;
+  width: 14px;
+  height: 48px;
   display: flex;
   align-items: flex-end;
   background: rgba(var(--accent-rgb), 0.1);
@@ -2371,7 +2371,7 @@ html[data-theme="light"] .offline-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.6rem;
+  font-size: 0.66rem;
   letter-spacing: 0.08em;
   color: var(--muted);
   margin-top: auto;
@@ -2384,7 +2384,7 @@ html[data-theme="light"] .offline-bar {
 
 .sys-sub-track {
   flex: 1 1 auto;
-  height: 5px;
+  height: 7px;
   background: rgba(var(--accent-rgb), 0.12);
   border: 1px solid rgba(var(--accent-rgb), 0.16);
   overflow: hidden;
@@ -2406,18 +2406,18 @@ html[data-theme="light"] .offline-bar {
 .sys-temps {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 9px;
   align-content: flex-start;
 }
 
 .temp-chip {
   display: inline-flex;
   align-items: baseline;
-  gap: 7px;
-  padding: 6px 10px;
+  gap: 8px;
+  padding: 9px 13px;
   border: 1px solid var(--lvl-color, var(--cyan));
   background: rgba(var(--accent-rgb), 0.04);
-  font-size: 0.63rem;
+  font-size: 0.74rem;
   font-weight: 700;
   letter-spacing: 0.1em;
   color: var(--muted);
@@ -2459,7 +2459,7 @@ html[data-theme="light"] .offline-bar {
 .sys-chart-card canvas {
   display: block;
   width: 100%;
-  height: 120px;
+  height: 150px;
 }
 
 .sys-chart-legend {

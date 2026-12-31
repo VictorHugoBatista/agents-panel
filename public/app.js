@@ -655,8 +655,10 @@
   const SAMPLE_MS = 120 * 1000;
   const HISTORY_MS = 60 * 60 * 1000;
   const TEMP_COLORS = ['#00f0ff', '#ff2bd6', '#52ffb8', '#ffb000', '#ff5c1a', '#ff3b5c', '#8bfbff', '#e9fdff'];
-  const GRID_COLOR = 'rgba(115, 151, 170, 0.32)';
-  const LABEL_COLOR = 'rgba(159, 198, 214, 0.9)';
+  const chartColors = () =>
+    document.documentElement.dataset.theme === 'light'
+      ? { grid: 'rgba(90, 118, 132, 0.45)', label: '#335666' }
+      : { grid: 'rgba(115, 151, 170, 0.32)', label: 'rgba(159, 198, 214, 0.9)' };
 
   const sysHistory = [];
   let lastSampleAt = 0;
@@ -714,16 +716,17 @@
     const pw = w - padL - padR;
     const ph = h - padT - padB;
     const x = (t) => padL + ((t - start) / Math.max(1, now - start)) * pw;
-    ctx.strokeStyle = GRID_COLOR;
+    const colors = chartColors();
+    ctx.strokeStyle = colors.grid;
     ctx.lineWidth = 1;
-    ctx.fillStyle = LABEL_COLOR;
+    ctx.fillStyle = colors.label;
     ctx.font = '9px ui-monospace, monospace';
     return { pw, ph, x };
   }
 
   function timeLabels(ctx, h, padL, pw, ageStartMin) {
     const fmt = (min) => (min < 1 ? 'agora' : `-${Math.round(min)}min`);
-    ctx.fillStyle = LABEL_COLOR;
+    ctx.fillStyle = chartColors().label;
     ctx.textAlign = 'center';
     ctx.fillText(fmt(ageStartMin), padL, h - 5);
     ctx.fillText(fmt(ageStartMin / 2), padL + pw / 2, h - 5);
@@ -830,12 +833,12 @@
     for (let i = 0; i <= 4; i += 1) {
       const v = lo + ((hi - lo) * i) / 4;
       const yy = Math.round(y(v)) + 0.5;
-      ctx.strokeStyle = GRID_COLOR;
+      ctx.strokeStyle = chartColors().grid;
       ctx.beginPath();
       ctx.moveTo(padL, yy);
       ctx.lineTo(w - padR, yy);
       ctx.stroke();
-      ctx.fillStyle = LABEL_COLOR;
+      ctx.fillStyle = chartColors().label;
       ctx.textAlign = 'right';
       ctx.fillText(`${Math.round(v)}°`, padL - 4, yy + 3);
     }
