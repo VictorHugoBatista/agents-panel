@@ -496,15 +496,28 @@ async function collectOpenCode(now) {
     return cur;
   };
 
-  const roots = new Map(); // rootId -> { subagents, waiting }
+  const roots = new Map(); // rootId -> { subagents, children }
   for (const id of activeIds) {
     const root = rootOf(id);
-    if (!roots.has(root)) roots.set(root, { subagents: 0, waitingFromChild: null });
+    if (!roots.has(root)) roots.set(root, { subagents: 0, children: [] });
     if (root !== id) {
       const entry = roots.get(root);
       entry.subagents += 1;
       const childInfo = details.get(id);
-      if (childInfo?.waiting && !entry.waitingFromChild) entry.waitingFromChild = childInfo.waiting;
+      const s = byId.get(id);
+      const waiting = childInfo?.waiting || null;
+      const time = s?.time || {};
+      entry.children.push({
+        id: `opencode:${id}`,
+        sessionId: id,
+        title: clampText((s?.title || '').trim() || 'Subagente', 70),
+        state: waiting ? 'waiting' : 'working',
+        action: waiting || childInfo?.action?.text || 'trabalhando…',
+        model: s ? shortModel(s.model) : '',
+        startedAt:
+          time.busy && time.busy >= (time.idle || 0) ? time.busy : time.created || now,
+        completedAt: null,
+      });
     }
   }
 
@@ -515,13 +528,12 @@ async function collectOpenCode(now) {
     const s = byId.get(id);
     if (!s) continue;
     const info = details.get(id) || {};
-    const rootInfo = roots.get(id) || { subagents: 0, waitingFromChild: null };
+    const rootInfo = roots.get(id) || { subagents: 0, children: [] };
     const time = s.time || {};
     const start = time.busy && time.busy >= (time.idle || 0) ? time.busy : time.created || now;
-    const waiting = info.waiting || rootInfo.waitingFromChild;
+    const waiting = info.waiting;
     let action = info.action?.text || null;
     if (info.waiting) action = info.waiting;
-    else if (rootInfo.waitingFromChild && !info.action) action = rootInfo.waitingFromChild;
     const tokens = s.tokens || {};
     const totalTokens =
       (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0);
@@ -540,6 +552,7 @@ async function collectOpenCode(now) {
       action: action || (waiting ? waiting : 'trabalhando…'),
       actionKind: info.action?.kind || (waiting ? 'wait' : 'think'),
       subagents: rootInfo.subagents,
+      children: rootInfo.children,
       startedAt: start,
       updatedAt: time.updated || start,
       completedAt: null,
@@ -574,6 +587,7 @@ async function collectOpenCode(now) {
       action: s.outcome === 'failed' ? 'terminou com erro' : 'concluído',
       actionKind: s.outcome === 'failed' ? 'error' : 'done',
       subagents: 0,
+      children: [],
       startedAt: start,
       updatedAt: completedAt,
       completedAt,
@@ -703,6 +717,55 @@ async function readClaudeTranscript(file) {
   return info;
 }
 
+/* Subagentes de uma sessao Claude: ~/.claude/projects/<projeto>/<sessionId>/
+ * subagents/ guarda um agent-*.meta.json por subagente (description, agentType,
+ * model, finished). O mtime do agent-*.jsonl da mesma raiz da o ultimo sinal
+ * de vida; o nascimento, o inicio. So metadados pequenos, sem ler transcript. */
+async function readClaudeSubagents(sessionId, transcriptFile, now) {
+  if (!transcriptFile || !sessionId) return [];
+  const dir = path.join(
+    path.dirname(transcriptFile),
+    path.basename(transcriptFile, '.jsonl'),
+    'subagents'
+  );
+  let metas;
+  try {
+    metas = (await fsp.readdir(dir)).filter((f) => f.endsWith('.meta.json'));
+  } catch {
+    return [];
+  }
+  const children = [];
+  for (const m of metas) {
+    try {
+      const meta = JSON.parse(await fsp.readFile(path.join(dir, m), 'utf8'));
+      let st = null;
+      try {
+        st = await fsp.stat(path.join(dir, m.replace(/\.meta\.json$/, '.jsonl')));
+      } catch {
+        /* sem transcript: segue com datas zeradas */
+      }
+      const startedAt = Math.round(st?.birthtimeMs || st?.mtimeMs || 0);
+      const lastAt = Math.round(st?.mtimeMs || 0);
+      const finished = Boolean(meta.finished);
+      // subagente concluido ha mais de RECENT_MS deixa de aparecer
+      if (finished && now - lastAt > RECENT_MS) continue;
+      children.push({
+        id: `claude-sub:${sessionId}:${m}`,
+        title: clampText(meta.description || meta.agentType || 'subagente', 70),
+        state: finished ? 'done' : 'working',
+        action: finished ? 'concluído' : 'trabalhando…',
+        model: shortModel(meta.model) || '',
+        startedAt,
+        completedAt: finished ? lastAt : null,
+      });
+    } catch {
+      /* ignora */
+    }
+  }
+  children.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  return children;
+}
+
 function mapClaudeState(reg) {
   const tempo = reg.tempo;
   const status = String(reg.status || '').toLowerCase();
@@ -830,6 +893,7 @@ async function collectClaude(now) {
     let state = mapClaudeState(reg);
     const transcript = await findTranscript(reg.sessionId, reg.logPath);
     const info = await readClaudeTranscript(transcript);
+    const children = await readClaudeSubagents(reg.sessionId, transcript, now);
 
     // Fallback pelo transcript quando o registro nao traz estado
     if (!state) {
@@ -898,7 +962,8 @@ async function collectClaude(now) {
       model: shortModel(info.model) || reg.model || '',
       action,
       actionKind,
-      subagents: 0,
+      subagents: children.length,
+      children,
       startedAt: turnStart,
       updatedAt: reg.updatedAt || updatedAt,
       completedAt,
@@ -1151,9 +1216,22 @@ async function buildState() {
     return (b.startedAt || 0) - (a.startedAt || 0);
   });
 
-  const waiting = sessions.filter((s) => s.state === 'waiting').length;
-  const working = sessions.filter((s) => s.state === 'working').length;
-  const done = sessions.filter((s) => s.state === 'done').length;
+  // Subagentes contam para o letreiro: um filho preso em permissao acende
+  // AGUARDANDO ACAO mesmo com o pai trabalhando.
+  const childCount = (s, state) =>
+    (Array.isArray(s.children) ? s.children : []).filter((c) => c.state === state).length;
+  const waiting = sessions.reduce(
+    (n, s) => n + (s.state === 'waiting' ? 1 : 0) + childCount(s, 'waiting'),
+    0
+  );
+  const working = sessions.reduce(
+    (n, s) => n + (s.state === 'working' ? 1 : 0) + childCount(s, 'working'),
+    0
+  );
+  const done = sessions.reduce(
+    (n, s) => n + (s.state === 'done' ? 1 : 0) + childCount(s, 'done'),
+    0
+  );
   const bannerState = waiting > 0 ? 'waiting' : working > 0 ? 'working' : 'quiet';
 
   const state = {

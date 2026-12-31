@@ -262,6 +262,7 @@
 
   function cardHtml(s) {
     const stateLabel = STATE_LABEL[s.state] || 'ATIVO';
+    const kids = Array.isArray(s.children) ? s.children : [];
     const chips = [];
     if (s.model) {
       chips.push(`<span class="chip model" title="${esc(s.model)}">${esc(s.model)}</span>`);
@@ -269,7 +270,7 @@
     if (s.tokens) {
       chips.push(`<span class="chip tokens">${esc(formatTokens(s.tokens))}</span>`);
     }
-    if (s.subagents) {
+    if (s.subagents && !kids.length) {
       chips.push(
         `<span class="chip subagents">+${s.subagents} subagente${s.subagents > 1 ? 's' : ''}</span>`
       );
@@ -282,6 +283,20 @@
 
     const project = s.project || '—';
     const dir = s.directory || '';
+    const MAX_KIDS = 8;
+    const shownKids = kids.slice(0, MAX_KIDS);
+    const kidsHtml = kids.length
+      ? `<div class="card-children">
+          ${shownKids.map(childHtml).join('')}
+          ${
+            kids.length > MAX_KIDS
+              ? `<div class="child-row more">+ ${kids.length - MAX_KIDS} subagente${
+                  kids.length - MAX_KIDS > 1 ? 's' : ''
+                } fora da lista</div>`
+              : ''
+          }
+        </div>`
+      : '';
     return `
       <article class="card ${esc(s.state)}" data-id="${esc(s.id)}">
         <div class="card-top">
@@ -294,8 +309,26 @@
           <span class="prompt">${cardPrefix(s)}</span>
           <span class="action-text">${esc(s.action || '…')}</span>
         </div>
+        ${kidsHtml}
         <div class="card-meta">${chips.join('')}</div>
       </article>`;
+  }
+
+  function childHtml(c) {
+    const label = c.state === 'waiting' ? 'AGUARDANDO' : c.state === 'done' ? 'OK' : 'ATIVO';
+    return `
+      <div class="child-row ${esc(c.state)}" title="${esc(c.action || '')}">
+        <span class="child-prefix">${cardPrefix(c)}</span>
+        <span class="child-title">${esc(c.title)}</span>
+        ${c.model ? `<span class="child-model">${esc(c.model)}</span>` : ''}
+        <span class="child-state">${label}</span>
+        <span
+          class="child-timer timer"
+          data-start="${Number(c.startedAt) || 0}"
+          data-completed="${Number(c.completedAt) || ''}"
+          data-state="${esc(c.state)}"
+        >--</span>
+      </div>`;
   }
 
   function renderCards(data) {
@@ -315,6 +348,9 @@
         s.directory,
         s.sourceLabel,
         s.tokens,
+        (Array.isArray(s.children) ? s.children : [])
+          .map((c) => [c.id, c.state, c.title, c.action].join('|'))
+          .join(','),
       ])
     );
     if (sig === cardsSignature) return;
