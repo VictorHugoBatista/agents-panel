@@ -43,7 +43,13 @@
   </header>
 
   <main class="stage">
-    <section class="hero" aria-label="Estado geral">
+    <nav class="tabbar" role="tablist" aria-label="Painéis">
+      <button class="tab-btn active" id="tab-agents" type="button" role="tab" aria-selected="true" data-tab="agents">AGENTES</button>
+      <button class="tab-btn" id="tab-sys" type="button" role="tab" aria-selected="false" data-tab="sys">SISTEMA</button>
+      <span class="tab-hint" aria-hidden="true">[S] TROCA</span>
+    </nav>
+
+    <section class="hero" data-tab="agents" aria-label="Estado geral">
       <div class="hero-frame">
         <span class="corner tl"></span><span class="corner tr"></span>
         <span class="corner bl"></span><span class="corner br"></span>
@@ -71,7 +77,7 @@
       </div>
     </section>
 
-    <section class="limits" aria-label="Limites de uso">
+    <section class="limits" data-tab="agents" aria-label="Limites de uso">
       <div class="limits-bar">
         <div class="limits-title">
           <div><span class="slash">//</span> LIMITES DE USO</div>
@@ -83,7 +89,7 @@
       </div>
     </section>
 
-    <section class="roster" aria-label="Agentes">
+    <section class="roster" data-tab="agents" aria-label="Agentes">
       <div class="roster-head">
         <div class="roster-title">
           <span class="slash">//</span> AGENTES EM CAMPO
@@ -100,6 +106,45 @@
         <div class="empty-line"><span class="dim">┌─[ NENHUM AGENTE EM CAMPO ]</span></div>
         <div class="empty-line"><span class="dim">└─</span> o painel está em escuta. assim que um agente começar, ele aparece aqui<span class="cursor">▮</span></div>
       </div>
+    </section>
+
+    <section class="sys" data-tab="sys" hidden aria-label="Monitor do sistema">
+      <div class="sys-grid">
+        <div class="sys-card" id="sys-cpu-card">
+          <div class="sys-card-head">
+            <span class="sys-source">CPU</span>
+            <span class="sys-note" id="sys-cpu-note">-- núcleos</span>
+          </div>
+          <div class="sys-big" id="sys-cpu-pct">--%</div>
+          <div class="sys-track"><span class="sys-fill" id="sys-cpu-fill"></span></div>
+          <div class="sys-cores" id="sys-cores"></div>
+        </div>
+
+        <div class="sys-card" id="sys-mem-card">
+          <div class="sys-card-head">
+            <span class="sys-source">MEMÓRIA</span>
+            <span class="sys-note" id="sys-mem-note"></span>
+          </div>
+          <div class="sys-big" id="sys-mem-pct">--%</div>
+          <div class="sys-track"><span class="sys-fill" id="sys-mem-fill"></span></div>
+          <div class="sys-sub" id="sys-swap" hidden>
+            <span class="sys-sub-name">SWAP</span>
+            <span class="sys-sub-track"><i id="sys-swap-fill"></i></span>
+            <span class="sys-sub-pct" id="sys-swap-pct">--</span>
+          </div>
+        </div>
+
+        <div class="sys-card">
+          <div class="sys-card-head">
+            <span class="sys-source">TEMPERATURAS</span>
+            <span class="sys-note">sensores hwmon</span>
+          </div>
+          <div class="sys-temps" id="sys-temps">
+            <span class="sys-empty-note">sem leitura de sensores ainda</span>
+          </div>
+        </div>
+      </div>
+      <div class="sys-meta" id="sys-meta">coletando telemetria do host…</div>
     </section>
   </main>
 

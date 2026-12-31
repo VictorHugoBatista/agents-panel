@@ -75,6 +75,20 @@
     themeBtn: $('theme-btn'),
     limitOpencode: $('limit-opencode'),
     limitClaude: $('limit-claude'),
+    sysCpuCard: $('sys-cpu-card'),
+    sysCpuPct: $('sys-cpu-pct'),
+    sysCpuFill: $('sys-cpu-fill'),
+    sysCpuNote: $('sys-cpu-note'),
+    sysCores: $('sys-cores'),
+    sysMemCard: $('sys-mem-card'),
+    sysMemPct: $('sys-mem-pct'),
+    sysMemFill: $('sys-mem-fill'),
+    sysMemNote: $('sys-mem-note'),
+    sysSwap: $('sys-swap'),
+    sysSwapFill: $('sys-swap-fill'),
+    sysSwapPct: $('sys-swap-pct'),
+    sysTemps: $('sys-temps'),
+    sysMeta: $('sys-meta'),
   };
 
   /* ------------------------------------------------------------------ */
@@ -490,6 +504,158 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Abas                                                                */
+  /* ------------------------------------------------------------------ */
+
+  let activeTab = null;
+
+  function setTab(name) {
+    if (name === activeTab) return;
+    activeTab = name;
+    document.querySelectorAll('[data-tab]').forEach((node) => {
+      if (node.classList.contains('tab-btn')) {
+        const on = node.dataset.tab === name;
+        node.classList.toggle('active', on);
+        node.setAttribute('aria-selected', String(on));
+      } else {
+        node.hidden = node.dataset.tab !== name;
+      }
+    });
+    try {
+      localStorage.setItem('agents-panel-tab', name);
+    } catch {
+      /* sem persistencia */
+    }
+    if (name === 'sys') fetchSys();
+    // o letreiro pode ter ficado invisivel e volta com retangulo valido
+    requestAnimationFrame(fitBanner);
+  }
+
+  $('tab-agents').addEventListener('click', () => setTab('agents'));
+  $('tab-sys').addEventListener('click', () => setTab('sys'));
+
+  /* ------------------------------------------------------------------ */
+  /* Monitor do sistema                                                  */
+  /* ------------------------------------------------------------------ */
+
+  function sysLevel(pct) {
+    if (pct >= 95) return 'critical';
+    if (pct >= 90) return 'danger';
+    if (pct >= 75) return 'warn';
+    return 'ok';
+  }
+
+  function tempLevel(c) {
+    if (c >= 95) return 'critical';
+    if (c >= 85) return 'danger';
+    if (c >= 70) return 'warn';
+    return 'ok';
+  }
+
+  function tempLabel(t) {
+    const chip = String(t.chip || '').toLowerCase();
+    if (t.kind === 'cpu') return 'CPU';
+    if (t.kind === 'nvme') return 'NVMe';
+    if (t.kind === 'board') return 'PLACA';
+    if (t.kind === 'gpu') return 'GPU';
+    if (/iwl|wifi|wlan/.test(chip)) return 'WIFI';
+    return String(t.label || chip).toUpperCase().slice(0, 10);
+  }
+
+  function formatGiB(bytes) {
+    return `${(bytes / 1024 ** 3).toFixed(1).replace('.', ',')} GiB`;
+  }
+
+  function renderSys(data) {
+    const cpu = data.cpu || {};
+    const cores = Array.isArray(cpu.coresPercent) ? cpu.coresPercent : [];
+
+    if (Number.isFinite(cpu.usagePercent)) {
+      const level = sysLevel(cpu.usagePercent);
+      el.sysCpuCard.className = `sys-card lvl-${level}`;
+      el.sysCpuPct.textContent = `${Math.round(cpu.usagePercent)}%`;
+      el.sysCpuFill.style.width = `${Math.max(0, Math.min(100, cpu.usagePercent))}%`;
+    } else {
+      el.sysCpuPct.textContent = '--%';
+      el.sysCpuFill.style.width = '0%';
+    }
+
+    // barrinhas por nucleo: reconstrui so se mudou a contagem
+    if (el.sysCores.childElementCount !== cores.length) {
+      el.sysCores.innerHTML = cores
+        .map(() => '<span class="core-track"><i></i></span>')
+        .join('');
+    }
+    const coreBars = el.sysCores.children;
+    cores.forEach((pct, i) => {
+      const bar = coreBars[i] && coreBars[i].firstElementChild;
+      if (!bar) return;
+      if (Number.isFinite(pct)) {
+        bar.style.height = `${Math.max(2, Math.min(100, pct))}%`;
+        bar.dataset.lvl = sysLevel(pct);
+      } else {
+        bar.style.height = '0%';
+      }
+    });
+    el.sysCpuNote.textContent = cores.length ? `${cores.length} núcleos` : 'sem leitura';
+
+    const mem = data.memory;
+    if (mem && Number.isFinite(mem.usedPercent)) {
+      const level = sysLevel(mem.usedPercent);
+      el.sysMemCard.className = `sys-card lvl-${level}`;
+      el.sysMemPct.textContent = `${Math.round(mem.usedPercent)}%`;
+      el.sysMemFill.style.width = `${Math.max(0, Math.min(100, mem.usedPercent))}%`;
+      el.sysMemNote.textContent = `${formatGiB(mem.usedBytes || 0)} / ${formatGiB(mem.totalBytes || 0)}`;
+      if (Number.isFinite(mem.swapUsedPercent)) {
+        el.sysSwap.hidden = false;
+        el.sysSwapFill.style.width = `${Math.max(0, Math.min(100, mem.swapUsedPercent))}%`;
+        el.sysSwapPct.textContent = `${Math.round(mem.swapUsedPercent)}%`;
+      } else {
+        el.sysSwap.hidden = true;
+      }
+    } else {
+      el.sysMemPct.textContent = '--%';
+      el.sysMemFill.style.width = '0%';
+      el.sysMemNote.textContent = 'sem leitura';
+      el.sysSwap.hidden = true;
+    }
+
+    const temps = Array.isArray(data.temps) ? data.temps : [];
+    el.sysTemps.innerHTML = temps.length
+      ? temps
+          .map(
+            (t) =>
+              `<span class="temp-chip lvl-${tempLevel(t.celsius)}" title="${esc(t.chip)} · ${esc(
+                t.label
+              )}">${esc(tempLabel(t))}<b>${Math.round(t.celsius)}°C</b></span>`
+          )
+          .join('')
+      : '<span class="sys-empty-note">nenhum sensor de temperatura encontrado</span>';
+
+    const load = Array.isArray(data.load) && data.load.every(Number.isFinite) ? data.load : null;
+    const time = new Date(data.generatedAt || Date.now()).toLocaleTimeString('pt-BR');
+    el.sysMeta.textContent = `carga ${load ? load.map((n) => n.toFixed(2)).join(' · ') : '--'} // ${
+      data.host || 'local'
+    } // leitura ${time}`;
+  }
+
+  let fetchingSys = false;
+  async function fetchSys() {
+    if (activeTab !== 'sys' || fetchingSys) return;
+    fetchingSys = true;
+    try {
+      const res = await fetch('/api/sys', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      renderSys(await res.json());
+    } catch {
+      el.sysMeta.textContent = 'LINK COM O SERVIDOR PERDIDO — TENTANDO RECONECTAR';
+    } finally {
+      fetchingSys = false;
+      setTimeout(fetchSys, 2000);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Conexão                                                             */
   /* ------------------------------------------------------------------ */
 
@@ -569,6 +735,9 @@
     if (ev.key === 'f' || ev.key === 'F') {
       if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) toggleFullscreen();
     }
+    if (ev.key === 's' || ev.key === 'S') {
+      if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) setTab(activeTab === 'sys' ? 'agents' : 'sys');
+    }
     if (ev.key === 't' || ev.key === 'T') {
       if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) toggleTheme();
     }
@@ -609,4 +778,11 @@
   updateClocks();
   setInterval(updateClocks, 1000);
   fetchState();
+  let savedTab = 'agents';
+  try {
+    savedTab = localStorage.getItem('agents-panel-tab') === 'sys' ? 'sys' : 'agents';
+  } catch {
+    /* sem persistencia */
+  }
+  setTab(savedTab);
 })();

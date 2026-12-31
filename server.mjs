@@ -918,6 +918,216 @@ async function collectClaude(now) {
 
 let lastGood = null;
 
+/* ------------------------------------------------------------------ */
+/* Monitor do sistema (aba SISTEMA)                                    */
+/* ------------------------------------------------------------------ */
+
+/* Amostra anterior de /proc/stat: o uso de CPU e o delta entre duas
+ * leituras. Pede no minimo 500ms entre amostras para o percentual nao
+ * tremer quando duas requisicoes chegam em sequencia. */
+const CPU_MIN_INTERVAL_MS = 500;
+let cpuSample = null;
+let cpuUsageCache = { at: 0, overall: null, cores: [] };
+
+function parseCpuTimes(line) {
+  const fields = line.trim().split(/\s+/).slice(1).map(Number);
+  if (!fields.length || fields.some(Number.isNaN)) return null;
+  return { idle: (fields[3] || 0) + (fields[4] || 0), total: fields.reduce((a, b) => a + b, 0) };
+}
+
+function readCpuTimes() {
+  const lines = fs.readFileSync('/proc/stat', 'utf8').split('\n');
+  const overall = parseCpuTimes(lines[0] || '');
+  if (!overall) return null;
+  const cores = [];
+  for (const line of lines.slice(1)) {
+    if (!/^cpu\d+\s/.test(line)) break;
+    const times = parseCpuTimes(line);
+    if (times) cores.push(times);
+  }
+  return { overall, cores };
+}
+
+function cpuUsage(now) {
+  if (now - cpuUsageCache.at < CPU_MIN_INTERVAL_MS) {
+    return { overall: cpuUsageCache.overall, cores: cpuUsageCache.cores };
+  }
+  let sample;
+  try {
+    sample = readCpuTimes();
+  } catch {
+    sample = null;
+  }
+  if (!sample) {
+    cpuSample = null;
+    return { overall: null, cores: [] };
+  }
+  let overall = null;
+  const cores = sample.cores.map((core, i) => {
+    const prev = cpuSample && cpuSample.cores[i];
+    if (!prev) return null;
+    const dt = core.total - prev.total;
+    const di = core.idle - prev.idle;
+    if (dt <= 0) return null;
+    return Math.max(0, Math.min(100, (1 - di / dt) * 100));
+  });
+  if (cpuSample) {
+    const dt = sample.overall.total - cpuSample.overall.total;
+    const di = sample.overall.idle - cpuSample.overall.idle;
+    if (dt > 0) overall = Math.max(0, Math.min(100, (1 - di / dt) * 100));
+  }
+  cpuSample = sample;
+  cpuUsageCache = { at: now, overall, cores };
+  return { overall, cores };
+}
+
+function memoryUsage() {
+  try {
+    const info = {};
+    for (const line of fs.readFileSync('/proc/meminfo', 'utf8').split('\n')) {
+      const m = /^(\w+):\s+(\d+)\s*kB/.exec(line);
+      if (m) info[m[1]] = Number(m[2]) * 1024;
+    }
+    if (!info.MemTotal || info.MemAvailable == null) return null;
+    const used = Math.max(0, info.MemTotal - info.MemAvailable);
+    const out = {
+      totalBytes: info.MemTotal,
+      usedBytes: used,
+      usedPercent: (used / info.MemTotal) * 100,
+    };
+    if (info.SwapTotal > 0) {
+      out.swapTotalBytes = info.SwapTotal;
+      out.swapUsedBytes = Math.max(0, info.SwapTotal - (info.SwapFree || 0));
+      out.swapUsedPercent = (out.swapUsedBytes / info.SwapTotal) * 100;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function loadAverage() {
+  try {
+    const f = fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/);
+    return [Number(f[0]), Number(f[1]), Number(f[2])].map((n) => (Number.isFinite(n) ? n : null));
+  } catch {
+    return null;
+  }
+}
+
+/* Temperaturas: primeiro /sys/class/hwmon; sem hwmon, tenta
+ * /sys/class/thermal/thermal_zone* (ex.: Raspberry Pi). Chips de CPU
+ * (coretemp, k10temp...) viram uma unica leitura "CPU" (package se houver,
+ * senao o nucleo mais quente); os outros chips reportam sensor por sensor. */
+function tempKind(chip) {
+  const s = chip.toLowerCase();
+  if (/coretemp|k10temp|zenpower|cpu/.test(s)) return 'cpu';
+  if (/nvme|ssd|nvme0n1/.test(s)) return 'nvme';
+  if (/gpu/.test(s)) return 'gpu';
+  if (/acpitz|board|pch/.test(s)) return 'board';
+  return 'other';
+}
+
+function readCelsius(text) {
+  const raw = Number(String(text).trim());
+  return Number.isFinite(raw) ? raw / 1000 : null;
+}
+
+async function readHwmonTemps() {
+  let chips;
+  try {
+    chips = (await fsp.readdir('/sys/class/hwmon')).filter((d) => /^hwmon\d+$/.test(d)).sort();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const chip of chips) {
+    const dir = `/sys/class/hwmon/${chip}`;
+    let name = '';
+    try {
+      name = (await fsp.readFile(`${dir}/name`, 'utf8')).trim();
+    } catch {
+      continue;
+    }
+    const files = await fsp.readdir(dir).catch(() => []);
+    const entries = [];
+    for (const file of files.filter((f) => /^temp\d+_input$/.test(f))) {
+      const celsius = readCelsius(await fsp.readFile(`${dir}/${file}`, 'utf8').catch(() => ''));
+      if (celsius == null) continue;
+      const base = file.replace(/_input$/, '');
+      let label = '';
+      try {
+        label = (await fsp.readFile(`${dir}/${base}_label`, 'utf8')).trim();
+      } catch {
+        /* sensor sem label */
+      }
+      entries.push({ label, celsius });
+    }
+    if (!entries.length) continue;
+    const kind = tempKind(name);
+    if (kind === 'cpu') {
+      const pkg = entries.find((e) => /package|tdie|tctl/i.test(e.label));
+      const max = Math.max(...entries.map((e) => e.celsius));
+      out.push({ chip: name, label: 'CPU', kind, celsius: pkg ? pkg.celsius : max });
+    } else {
+      const pretty = kind === 'nvme' ? 'NVMe' : name.toUpperCase();
+      entries.forEach((e, i) => {
+        out.push({
+          chip: name,
+          label: e.label || pretty,
+          kind,
+          celsius: e.celsius,
+        });
+        if (i > 0) out[out.length - 1].label = `${pretty} ${i + 1}`;
+      });
+    }
+  }
+  return out;
+}
+
+async function readThermalZoneTemps() {
+  let zones;
+  try {
+    zones = (await fsp.readdir('/sys/class/thermal'))
+      .filter((d) => /^thermal_zone\d+$/.test(d))
+      .sort();
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const zone of zones) {
+    const type = (
+      await fsp.readFile(`/sys/class/thermal/${zone}/type`, 'utf8').catch(() => zone)
+    ).trim();
+    const celsius = readCelsius(
+      await fsp.readFile(`/sys/class/thermal/${zone}/temp`, 'utf8').catch(() => '')
+    );
+    if (celsius == null) continue;
+    out.push({ chip: type, label: type, kind: tempKind(type), celsius });
+  }
+  return out;
+}
+
+async function collectSys(now) {
+  const cpu = cpuUsage(now);
+  let temps;
+  try {
+    temps = await readHwmonTemps();
+    if (!temps.length) temps = await readThermalZoneTemps();
+  } catch {
+    temps = [];
+  }
+  return {
+    ok: true,
+    generatedAt: now,
+    host: os.hostname(),
+    cpu: { usagePercent: cpu.overall, coresPercent: cpu.cores, coreCount: cpu.cores.length },
+    memory: memoryUsage(),
+    temps,
+    load: loadAverage(),
+  };
+}
+
 async function buildState() {
   const now = Date.now();
   const [oc, cl] = await Promise.all([
@@ -1018,6 +1228,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/state') {
       const state = await buildState();
       sendJson(res, 200, state);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/sys') {
+      const sys = await collectSys(Date.now());
+      sendJson(res, 200, sys);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/favicon.svg') {
