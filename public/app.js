@@ -92,6 +92,12 @@
     chartUse: $('chart-use'),
     chartTemp: $('chart-temp'),
     chartTempLegend: $('chart-temp-legend'),
+    dockerCount: $('docker-count'),
+    dockerSummary: $('docker-summary'),
+    dockerRows: $('docker-rows'),
+    dockerEmpty: $('docker-empty'),
+    dockerEmptyMsg: $('docker-empty-msg'),
+    dockerMeta: $('docker-meta'),
   };
 
   /* ------------------------------------------------------------------ */
@@ -573,12 +579,22 @@
       fetchSys();
       requestAnimationFrame(drawSysCharts);
     }
+    if (name === 'docker') {
+      fetchDocker();
+    }
     // o letreiro pode ter ficado invisivel e volta com retangulo valido
     requestAnimationFrame(fitBanner);
   }
 
   $('tab-agents').addEventListener('click', () => setTab('agents'));
   $('tab-sys').addEventListener('click', () => setTab('sys'));
+  $('tab-docker').addEventListener('click', () => setTab('docker'));
+
+  const TAB_CYCLE = ['agents', 'sys', 'docker'];
+  function nextTab() {
+    const i = TAB_CYCLE.indexOf(activeTab);
+    return TAB_CYCLE[(i + 1) % TAB_CYCLE.length];
+  }
 
   /* ------------------------------------------------------------------ */
   /* Monitor do sistema                                                  */
@@ -925,6 +941,150 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Docker (aba CONTAINERS) — somente visualizacao                      */
+  /* ------------------------------------------------------------------ */
+
+  function dockerLevel(pct) {
+    if (pct >= 95) return 'critical';
+    if (pct >= 90) return 'danger';
+    if (pct >= 75) return 'warn';
+    if (pct > 0) return 'ok';
+    return 'idle';
+  }
+
+  function dockerStateLabel(state) {
+    const labels = {
+      running: 'RUN',
+      paused: 'PAUSA',
+      restarting: 'RESTART',
+      created: 'CRIADO',
+      exited: 'SAIU',
+      dead: 'MORTO',
+    };
+    return labels[state] || String(state || '--').toUpperCase();
+  }
+
+  function dockerRowHtml(c) {
+    const running = c.state === 'running';
+    const memPct = Number.parseFloat(c.memPerc || '');
+    const memLevel = running && Number.isFinite(memPct) ? dockerLevel(memPct) : 'idle';
+    const memText = running
+      ? `${c.memUsed || '--'}${c.memPerc ? ` · ${c.memPerc}` : ''}`
+      : '--';
+    const title = [
+      c.name,
+      `imagem: ${c.image}`,
+      `estado: ${c.state}${c.health ? ` (${c.health})` : ''}`,
+      c.status,
+      running && c.cpuPerc ? `cpu: ${c.cpuPerc}` : '',
+      c.project ? `compose: ${c.project}${c.service ? ` · ${c.service}` : ''}` : '',
+      c.ports ? `portas: ${c.ports}` : '',
+      `disco: ${c.sizeRw || '--'} + virtual ${c.sizeRootFs || '--'}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return `
+      <div class="docker-row ${esc(c.state)}" title="${esc(title)}">
+        <span class="d-dot"></span>
+        <span class="d-name">${esc(c.name)}</span>
+        <span class="d-image" title="${esc(c.image)}">${esc(c.image || '--')}</span>
+        <span class="d-state-chip st-${esc(c.state)}">${esc(dockerStateLabel(c.state))}</span>
+        <span class="d-status">${esc(running ? c.status : '')}</span>
+        <span class="d-mem-track"><i data-lvl="${memLevel}" style="width:${
+          running && Number.isFinite(memPct) ? Math.max(0, Math.min(100, memPct)) : 0
+        }%"></i></span>
+        <span class="d-mem">${esc(memText)}</span>
+        <span class="d-disk" title="camada gravável + imagem (virtual)">rw ${esc(c.sizeRw || '--')} <span class="dim">+${esc(
+          c.sizeRootFs || '--'
+        )}</span></span>
+      </div>`;
+  }
+
+  function dockerSignature(data) {
+    return JSON.stringify([data.ok, data.error, data.containers, data.summary]);
+  }
+
+  let dockerSignature_ = '';
+  let dockerLastData = null;
+
+  function renderDocker(data) {
+    dockerLastData = data;
+    const containers = Array.isArray(data.containers) ? data.containers : [];
+    const running = containers.filter((c) => c.state === 'running').length;
+
+    if (!data.ok) {
+      el.dockerRows.innerHTML = '';
+      el.dockerSummary.innerHTML = '';
+      dockerSignature_ = dockerSignature(data);
+      el.dockerEmpty.hidden = false;
+      el.dockerEmptyMsg.textContent = data.error || 'sem leitura';
+      el.dockerMeta.textContent = 'docker indisponível // o restante do painel segue funcionando';
+      return;
+    }
+
+    const sig = dockerSignature(data);
+    if (sig === dockerSignature_ && el.dockerRows.childElementCount) return;
+    dockerSignature_ = sig;
+
+    el.dockerEmpty.hidden = true;
+    const s = data.summary && typeof data.summary === 'object' ? data.summary : {};
+    const chip = (label, entry) =>
+      entry
+        ? `<span class="docker-sum-chip" title="${esc(label)}">${esc(label)} <b>${esc(
+            entry.size || '--'
+          )}</b></span>`
+        : '';
+    el.dockerSummary.innerHTML = [
+      chip('IMAGENS', s.Images),
+      chip('CONTAINERS', s.Containers),
+      chip('VOLUMES', s['Local Volumes'] || s.Volumes),
+      chip('BUILD CACHE', s['Build Cache']),
+    ]
+      .filter(Boolean)
+      .join('');
+
+    if (containers.length) {
+      el.dockerRows.innerHTML = containers.map(dockerRowHtml).join('');
+    } else {
+      el.dockerRows.innerHTML = '';
+      el.dockerEmpty.hidden = false;
+      el.dockerEmptyMsg.textContent = 'nenhum container no daemon';
+    }
+
+    el.dockerCount.textContent = String(containers.length).padStart(2, '0');
+  }
+
+  async function fetchDocker() {
+    if (activeTab !== 'docker' || dockerFetching) return;
+    dockerFetching = true;
+    try {
+      const res = await fetch('/api/docker', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      renderDocker(await res.json());
+      const data = dockerLastData;
+      if (data && data.ok) {
+        const containers = Array.isArray(data.containers) ? data.containers : [];
+        const running = containers.filter((c) => c.state === 'running').length;
+        const time = new Date(data.generatedAt || Date.now()).toLocaleTimeString('pt-BR');
+        el.dockerMeta.textContent = `${running} em execução · ${
+          containers.length - running
+        } parados // leitura ${time} // cache 5s no servidor`;
+      }
+    } catch {
+      el.dockerMeta.textContent = 'LINK COM O SERVIDOR PERDIDO — TENTANDO RECONECTAR';
+    } finally {
+      dockerFetching = false;
+      if (activeTab === 'docker') {
+        clearTimeout(dockerTimer);
+        dockerTimer = setTimeout(fetchDocker, 2000);
+      }
+    }
+  }
+
+  let dockerFetching = false;
+  let dockerTimer = null;
+
+  /* ------------------------------------------------------------------ */
   /* Conexão                                                             */
   /* ------------------------------------------------------------------ */
 
@@ -1005,7 +1165,7 @@
       if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) toggleFullscreen();
     }
     if (ev.key === 's' || ev.key === 'S') {
-      if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) setTab(activeTab === 'sys' ? 'agents' : 'sys');
+      if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) setTab(nextTab());
     }
     if (ev.key === 't' || ev.key === 'T') {
       if (!ev.metaKey && !ev.ctrlKey && !ev.altKey) toggleTheme();
@@ -1051,7 +1211,8 @@
   fetchState();
   let savedTab = 'agents';
   try {
-    savedTab = localStorage.getItem('agents-panel-tab') === 'sys' ? 'sys' : 'agents';
+    const saved = localStorage.getItem('agents-panel-tab');
+    savedTab = ['sys', 'docker'].includes(saved) ? saved : 'agents';
   } catch {
     /* sem persistencia */
   }

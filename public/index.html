@@ -46,6 +46,7 @@
     <nav class="tabbar" role="tablist" aria-label="Painéis">
       <button class="tab-btn active" id="tab-agents" type="button" role="tab" aria-selected="true" data-tab="agents">AGENTES</button>
       <button class="tab-btn" id="tab-sys" type="button" role="tab" aria-selected="false" data-tab="sys">SISTEMA</button>
+      <button class="tab-btn" id="tab-docker" type="button" role="tab" aria-selected="false" data-tab="docker">CONTAINERS</button>
       <span class="tab-hint" aria-hidden="true">[S] TROCA</span>
     </nav>
 
@@ -166,6 +167,22 @@
       </div>
 
       <div class="sys-meta" id="sys-meta">coletando telemetria do host…</div>
+    </section>
+
+    <section class="docker" data-tab="docker" hidden aria-label="Containeres Docker">
+      <div class="docker-head">
+        <div class="docker-title">
+          <span class="slash">//</span> CONTAINERES DOCKER
+          <span class="count" id="docker-count">00</span>
+        </div>
+        <div class="docker-summary" id="docker-summary"></div>
+      </div>
+      <div class="docker-rows" id="docker-rows"></div>
+      <div class="docker-empty" id="docker-empty" hidden>
+        <div class="empty-line"><span class="dim">┌─[ DOCKER INDISPONÍVEL ]</span></div>
+        <div class="empty-line"><span class="dim">└─</span> <span id="docker-empty-msg">sem leitura</span><span class="cursor">▮</span></div>
+      </div>
+      <div class="docker-meta" id="docker-meta">coletando telemetria do docker…</div>
     </section>
   </main>
 

@@ -20,8 +20,8 @@ http://127.0.0.1:8787
 
 Atalhos na página: `F` ou botão `[ TELA CHEIA ]` alternam tela cheia; `T` ou
 o botão pequeno `☀ CLARO` alternam entre tema escuro e claro (a escolha fica
-salva no navegador); `S` alterna entre as abas AGENTES e SISTEMA (também
-salva no navegador); o cursor some sozinho depois de 4 segundos parado.
+salva no navegador); `S` alterna entre as abas AGENTES, SISTEMA e CONTAINERS
+(também salva no navegador); o cursor some sozinho depois de 4 segundos parado.
 
 ## Operar o serviço
 
@@ -67,6 +67,18 @@ temperaturas (uma linha por sensor). Eles cobrem a última hora, com uma
 amostra a cada 2 minutos coletada pela página aberta, e ficam apenas na
 memória do navegador — recarregar zera o histórico e nada é gravado em
 disco ou no servidor; amostras com mais de 1 hora são descartadas.
+
+### Aba CONTAINERS
+
+A terceira aba lista todos os containeres Docker do host, expostos em
+`GET /api/docker`, e é somente de visualização — nenhuma ação é executada
+sobre eles. Os dados vêm de três comandos de leitura (`docker ps -a --size`,
+`docker stats --no-stream` e `docker system df`, com cache de 5 segundos no
+servidor): estado, imagem, tempo de atividade, uso de memória e CPU e uso de
+disco (camada gravável e tamanho virtual da imagem), além do resumo de
+imagens, containeres, volumes e build cache. Sem Docker instalado, com o
+daemon fora do ar ou sem permissão na socket, a aba mostra o motivo ("docker
+não instalado neste host", por exemplo) e o resto do painel segue funcionando.
 
 ## Rodar sem systemd
 
