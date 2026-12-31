@@ -644,8 +644,7 @@
       data.host || 'local'
     } // leitura ${time}`;
 
-    recordSample(data);
-    drawSysCharts();
+    recordSample(data) && drawSysCharts();
   }
 
   /* ------------------------------------------------------------------ */
@@ -666,7 +665,7 @@
 
   function recordSample(data) {
     const now = Date.now();
-    if (now - lastSampleAt < SAMPLE_MS / 2) return; // o poll de 2s da aba nao duplica amostra
+    if (now - lastSampleAt < SAMPLE_MS / 2) return false; // o poll de 2s da aba nao duplica amostra
     lastSampleAt = now;
     const cpu = data.cpu || {};
     const mem = data.memory || {};
@@ -680,6 +679,7 @@
       })),
     });
     while (sysHistory.length && sysHistory[0].t < now - HISTORY_MS) sysHistory.shift();
+    return true;
   }
 
   async function sampleSys() {
@@ -996,6 +996,7 @@
     if (!document.hidden) {
       // força atualização imediata ao voltar para a aba
       if (!fetching) setTimeout(fetchState, 0);
+      sampleSys(); // amostra fresca: timers ficam throttled com a pagina em fundo
     }
   });
 
